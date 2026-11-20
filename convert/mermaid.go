@@ -5,6 +5,7 @@ package convert
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
@@ -161,9 +162,21 @@ func renderMermaid(ctx context.Context, src string, format string) (string, erro
 	if err != nil {
 		return "", err
 	}
+	// The confine hook writes this token to stderr at exit only when it
+	// rewrote mermaid-cli and launched the browser confined. Without it the
+	// render ran unconfined, whatever mmdc's exit status says.
+	var tokenBytes [16]byte
+	if _, err := rand.Read(tokenBytes[:]); err != nil {
+		return "", fmt.Errorf("mmdc: confine token: %w", err)
+	}
+	token := "vellum-mmdc-confined-" + hex.EncodeToString(tokenBytes[:])
+	cmd.Env = append(os.Environ(), "VELLUM_MMDC_CONFINED_TOKEN="+token)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("mmdc: %w: %s", err, string(out))
+	}
+	if !strings.Contains(string(out), token) {
+		return "", fmt.Errorf("mmdc: renderer not confined (the confine hook did not recognise this mermaid-cli); refusing its output: %s", string(out))
 	}
 
 	data, err := os.ReadFile(outFile.Name())

@@ -75,6 +75,48 @@ func TestMmdcCommand_ImportsTheConfineHook(t *testing.T) {
 	}
 }
 
+// TestMermaid_RefusesARenderTheHookDidNotConfine: the hook rewrites
+// mermaid-cli only when it recognises the file by its URL
+// (/@mermaid-js/mermaid-cli/src/…). An mmdc it does not recognise (a
+// source checkout, a copy in another folder, a release that moves or
+// bundles those files) runs with no rewrite and the browser loads
+// whatever the diagram names. The stand-in here is a Node script that
+// writes an image and exits 0, as any unrecognised mmdc would; vellum must
+// not take its output.
+func TestMermaid_RefusesARenderTheHookDidNotConfine(t *testing.T) {
+	testdeps.Need(t, "node")
+	bin := t.TempDir()
+	const fake = `const fs = require("fs");
+const o = process.argv[process.argv.indexOf("-o") + 1];
+fs.writeFileSync(o, o.endsWith(".svg") ? "<svg xmlns='http://www.w3.org/2000/svg'/>" : "not confined");
+`
+	if runtime.GOOS == "windows" {
+		// npm's global bin: mmdc.cmd names the script relative to itself.
+		if err := os.MkdirAll(filepath.Join(bin, "fake"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bin, "fake", "cli.js"), []byte(fake), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		shimText := "@SETLOCAL\r\n\"%_prog%\"  \"%dp0%\\fake\\cli.js\" %*\r\n"
+		if err := os.WriteFile(filepath.Join(bin, "mmdc.cmd"), []byte(shimText), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.WriteFile(filepath.Join(bin, "mmdc"), []byte("#!/usr/bin/env node\n"+fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, format := range []string{MermaidPNG, MermaidSVG} {
+		html, err := renderMermaid(confineCtx(t), "flowchart TD\n  A --> B\n", format)
+		if err == nil {
+			t.Fatalf("%s: took the output of an mmdc the hook did not confine: %.80q", format, html)
+		}
+		if !strings.Contains(err.Error(), "not confined") {
+			t.Fatalf("%s: err = %v, want a refusal naming the renderer as not confined", format, err)
+		}
+	}
+}
+
 // TestMermaid_ConfinedMatchesUnconfinedAndFetchesNothing is the proof for
 // 🎯T68 at the renderer. The unconfined mmdc command is the one f926199
 // runs. A diagram with no outside image must match it. Every way Mermaid
