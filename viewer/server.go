@@ -93,6 +93,10 @@ type Server struct {
 	// and editor-save tests). The path has passed the served-roots check.
 	WriteFile func(path string, data []byte) error
 
+	// writeMu serializes a task toggle's read, re-check, and write, so two
+	// clicks that saw the same stamp cannot both succeed.
+	writeMu sync.Mutex
+
 	// Roots are folders served from the start. Every other folder is
 	// served once the user opens a document in it (see roots.go).
 	Roots []string

@@ -84,7 +84,13 @@ func (s *Server) handleTaskToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The stamp comes from the open file before it is read, so the bytes
-	// checked below are never older than the stamp compared here.
+	// checked below are never older than the stamp compared here. The
+	// same stamp is checked again immediately before the write: a change
+	// that landed after the read must not be replaced by this page's copy.
+	// writeMu keeps a second click that read the old stamp from writing
+	// after this one has committed.
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	src, info, err := s.readServed(absPath)
 	if servedStatus(w, r, err) {
 		return
@@ -99,6 +105,15 @@ func (s *Server) handleTaskToggle(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		w.Header().Set(StampHeader, expected)
 		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	again, err := s.statServed(absPath)
+	if servedStatus(w, r, err) {
+		return
+	}
+	if current := sourceStamp(again); current != expected {
+		w.Header().Set(StampHeader, current)
+		http.Error(w, "the file changed on disk since this page was rendered; reload to see the document as it is now", http.StatusConflict)
 		return
 	}
 	after, err := s.writeServed(absPath, out)

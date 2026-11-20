@@ -141,6 +141,9 @@ func TestTaskToggle_ChangesExactlyTheClickedTask(t *testing.T) {
 		{"crlf line endings",
 			"- [ ] a\r\n- [x] b\r\n", 1,
 			"- [ ] a\r\n- [ ] b\r\n"},
+		{"tab-indented nested task",
+			"- [ ] outer\n\t- [ ] inner\n- [ ] other\n", 1,
+			"- [ ] outer\n\t- [x] inner\n- [ ] other\n"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -266,6 +269,33 @@ func TestTaskToggle_RejectsGETNonMarkdownAndBadQuery(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(md); string(got) != "- [ ] a\n" {
 		t.Fatalf("file changed: %q", got)
+	}
+}
+
+// The file changes after the toggle has read it and before it writes.
+// The write must not replace that newer content with the page's copy.
+func TestTaskToggle_RefusesWhenTheFileChangesAfterTheRead(t *testing.T) {
+	const src = "- [ ] alpha\n- [ ] beta\n"
+	const edited = "- [ ] alpha\n- [ ] beta!\n"
+	ts, md, s := taskServer(t, src)
+	stamp, tasks := renderTasks(t, ts, md)
+	opens := 0
+	s.beforeOpen = func(string) {
+		opens++
+		if opens != 2 {
+			return
+		}
+		if err := os.WriteFile(md, []byte(edited), 0o644); err != nil {
+			t.Error(err)
+		}
+		bumpMtime(t, md)
+	}
+	code, body := clickTask(t, ts, md, stamp, tasks[0])
+	if code != http.StatusConflict {
+		t.Fatalf("status %d, want 409: %s", code, body)
+	}
+	if got, _ := os.ReadFile(md); string(got) != edited {
+		t.Fatalf("toggle wrote over the newer file:\n%q", got)
 	}
 }
 
