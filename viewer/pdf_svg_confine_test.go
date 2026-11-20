@@ -21,8 +21,8 @@ import (
 // TestPDF_SVGImageCannotPullInAnOutsideFile covers the PDF engine's own
 // fetches. An SVG shown through <img> is inert in a browser, but the PDF
 // engine draws it itself and loads the <image> elements inside it. The
-// SVG names the outside file by absolute file URL, so the base URL (the
-// jail directory) does not confine it.
+// SVG names the outside file by absolute file URL, so no base URL
+// confines it; only an engine that fetches nothing does.
 func TestPDF_SVGImageCannotPullInAnOutsideFile(t *testing.T) {
 	testdeps.Need(t, "weasyprint", "pdftotext", "pdfimages")
 
