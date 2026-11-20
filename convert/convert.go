@@ -124,9 +124,11 @@ func softError(messages []string) error {
 // *SoftError so callers can detect non-zero exit without discarding output.
 // Mermaid diagrams are rendered as PNG for PDF (Prince-safe labels).
 //
-// The viewer PDF cache is this function. CLI and MCP PDF go through Run
-// and writeFileOutput. Both call renderPDFHTML and writePDF so PDF/A,
-// the backend, and the Mermaid format cannot diverge.
+// CLI and MCP PDF go through Run and writeFileOutput. Both call
+// renderPDFHTML and WritePDF, so PDF/A, the backend, and the Mermaid
+// format cannot diverge. The view server does not use Convert: it
+// renders bytes it already read inside a served root, with Sanitize
+// set, and passes the page through IsolateLocalFiles before WritePDF.
 func Convert(ctx context.Context, inputPath, outputPath string, opts *Options) error {
 	absInput, err := filepath.Abs(inputPath)
 	if err != nil {
@@ -140,7 +142,7 @@ func Convert(ctx context.Context, inputPath, outputPath string, opts *Options) e
 	if err != nil {
 		return err
 	}
-	if err := writePDF(ctx, html, outputPath, filepath.Dir(absInput), opts); err != nil {
+	if err := WritePDF(ctx, html, outputPath, filepath.Dir(absInput), opts); err != nil {
 		return err
 	}
 	return softError(soft)
@@ -152,9 +154,11 @@ func renderPDFHTML(ctx context.Context, md string, opts *Options) (string, []str
 	return Render(ctx, []byte(md), withMermaidFormat(opts, MermaidPNG))
 }
 
-// writePDF is the only HTML→PDF backend call. baseDir resolves relative
-// images; an empty baseDir uses the output file's directory.
-func writePDF(ctx context.Context, html, outputPath, baseDir string, opts *Options) error {
+// WritePDF is the only HTML→PDF backend call. baseDir resolves relative
+// images; an empty baseDir uses the output file's directory. The view
+// server passes the directory from IsolateLocalFiles, not the document's
+// own folder.
+func WritePDF(ctx context.Context, html, outputPath, baseDir string, opts *Options) error {
 	if dir := filepath.Dir(outputPath); dir != "." && dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
