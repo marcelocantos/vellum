@@ -159,12 +159,14 @@ func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if servedStatus(w, r, s.checkServed(absPath)) {
-		return
-	}
-	if _, err := os.Stat(absPath); err != nil {
+	// statServed opens through the served root, so a symlink swapped in
+	// after the request was parsed cannot point the reveal outside it.
+	if _, err := s.statServed(absPath); err != nil {
 		if os.IsNotExist(err) {
 			http.NotFound(w, r)
+			return
+		}
+		if servedStatus(w, r, err) {
 			return
 		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)

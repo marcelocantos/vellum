@@ -68,12 +68,13 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A watch reports only a path's stamp (mtime and size), but it still
-	// names a path; it is held to the same roots as every other route.
-	if servedStatus(w, r, s.checkServed(absPath)) {
-		return
-	}
-	info, err := os.Stat(absPath)
+	// names a path. statServed opens it through the served root, so a
+	// symlink swapped in after the check cannot stamp a file outside.
+	info, err := s.statServed(absPath)
 	if err != nil && !os.IsNotExist(err) {
+		if servedStatus(w, r, err) {
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
