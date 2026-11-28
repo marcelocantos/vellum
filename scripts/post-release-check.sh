@@ -3,7 +3,7 @@
 # A failure here is a broken release.
 #
 # Restarts the LaunchAgent that runs the *installed* vellum
-# (com.marcelocantos.vellum-view-release: /opt/homebrew/bin/vellum
+# (com.marcelocantos.vellum-view-release: launchd/run-view-release.sh, i.e. vellum
 # serve-view on 127.0.0.1:18744, beside the dev build in vellum-view on
 # 18742; launchd/install.sh vellum-view-release), checks it stays up with
 # the same pid, and checks that MCP initialize on its /mcp reports the

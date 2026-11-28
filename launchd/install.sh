@@ -9,7 +9,10 @@
 #                                           launchd/run-view.sh, which prefers
 #                                           the checkout's ./vellum build
 #   launchd/install.sh vellum-view-release  release viewer (18744): the
-#                                           Homebrew /opt/homebrew/bin/vellum
+#                                           Homebrew vellum-bin via
+#                                           launchd/run-view-release.sh, from
+#                                           the daemon-pin fixed signed copy
+#                                           when that tool exists
 #
 #   LAUNCHD_SKIP_LOAD=1  render only; do not touch launchd or supervisord
 #

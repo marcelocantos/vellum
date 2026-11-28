@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- launchd/install.sh vellum-view-release renders this into ~/Library/LaunchAgents, replacing the HOME and USER placeholders. -->
+<!-- launchd/install.sh vellum-view-release renders this into ~/Library/LaunchAgents, replacing the REPO, HOME and USER placeholders. -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
 	<string>com.marcelocantos.vellum-view-release</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/opt/homebrew/bin/vellum</string>
+		<string>@REPO@/launchd/run-view-release.sh</string>
 		<string>serve-view</string>
 		<string>--addr</string>
 		<string>127.0.0.1:18744</string>

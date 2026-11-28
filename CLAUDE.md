@@ -100,7 +100,9 @@ Minor releases only (no patch on top of the latest). On Colossus:
    (`VERSION=` overrides the expected version; default is the latest
    tag). Non-zero means the release is broken. It uses only the Homebrew
    install and the LaunchAgent `com.marcelocantos.vellum-view-release`
-   (`/opt/homebrew/bin/vellum serve-view` on 127.0.0.1:18744, separate
+   (`launchd/run-view-release.sh serve-view` on 127.0.0.1:18744, which runs
+   the Homebrew `vellum-bin` from the fixed signed copy at
+   `~/.local/libexec/pinned/vellum/` via `daemon-pin`; separate
    cache via a private HOME; template
    `launchd/com.marcelocantos.vellum-view-release.plist`, installed by
    `launchd/install.sh vellum-view-release`).
@@ -120,6 +122,15 @@ On Colossus the Homebrew service `sh.brew.vellum` stays stopped: do not
 release step). It binds 127.0.0.1:18742 and, when it wins the race,
 locks the dev viewer and its T3 plugin listener (18747) out. Restart
 `vellum-view-release` instead, which `make verify-release` does.
+
+The release agent runs `bin/vellum-bin`, never the keg's `bin/vellum`
+wrapper, which hardcodes `/opt/homebrew/opt/vellum/bin/vellum-bin` and
+would defeat the pin (macOS keys privacy grants to the real path, and
+Homebrew's contains the version). `run-view-release.sh` supplies the
+wrapper's PATH itself and falls back to the Homebrew binary where
+`daemon-pin` is absent. `launchctl kickstart -k` (what
+`post-release-check.sh` does) re-runs the script, which refreshes the
+pinned copy after a `brew upgrade`; do not start the viewer another way.
 
 Dev and release run side by side as LaunchAgents: `vellum-view`
 (127.0.0.1:18742, `launchd/install.sh`) runs `launchd/run-view.sh`, which
