@@ -84,9 +84,11 @@ handler).
 
 Minor releases only (no patch on top of the latest). On Colossus:
 
-1. Bump `const version` in `cmd/vellum/main.go`, the STABILITY snapshot
-   line, and add `.release-notes-v<ver>.md`; `cv gate`; push master.
+1. Bump `const version` in `cmd/vellum/main.go` and the STABILITY snapshot
+   line; `cv gate`; push master. Do not commit a release-notes file: the
+   notes live on the GitHub release only.
 2. `cv release-dist`, then `scripts/release-publish.sh --skip-brew`
+   with `--notes <temp file>` (without it, the notes are the commit list)
    (GitHub release, tap via tapper, `bucket/vellum.json`).
    `release-dist` signs the macOS binary with Canticode's Developer ID
    from the login keychain (`scripts/release-signing.sh`: hardened

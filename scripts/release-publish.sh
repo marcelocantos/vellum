@@ -57,9 +57,6 @@ if gh release view "$TAG" >/dev/null 2>&1; then
 fi
 
 notes_tmp=""
-if [[ -z "$NOTES_FILE" && -f ".release-notes-${TAG}.md" ]]; then
-	NOTES_FILE=".release-notes-${TAG}.md"
-fi
 if [[ -z "$NOTES_FILE" ]]; then
 	notes_tmp="$(mktemp)"
 	NOTES_FILE="$notes_tmp"
