@@ -6,6 +6,9 @@ package viewer
 import (
 	"bytes"
 	"context"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -282,5 +285,208 @@ func TestOverlappingMarkdownCacheMisses(t *testing.T) {
 	}
 	if !bytes.Equal(shell, final) {
 		t.Fatal("cache hit did not serve the cached HTML")
+	}
+}
+
+func fakePDF(mark byte) []byte {
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.4\n")
+	b.Write(bytes.Repeat([]byte{mark}, 128))
+	b.WriteString("\n%%EOF\n")
+	return b.Bytes()
+}
+
+func TestOverlappingPDFCacheMisses(t *testing.T) {
+	dir := t.TempDir()
+	md := filepath.Join(dir, "report.md")
+	if err := os.WriteFile(md, []byte("# Report\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := filepath.Join(dir, "cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(cacheDir, cacheName(md, ".pdf"))
+	pdfA := fakePDF('A')
+	pdfB := fakePDF('B')
+
+	var mu sync.Mutex
+	var outs []string
+	arrived := 0
+	ready := make(chan struct{})
+	hold := make(chan struct{})
+	var holdOnce sync.Once
+	release := func() { holdOnce.Do(func() { close(hold) }) }
+
+	s := &Server{
+		CacheDir: cacheDir,
+		Roots:    []string{dir},
+		ConvertPDF: func(_ context.Context, _, out string) error {
+			mu.Lock()
+			outs = append(outs, out)
+			mine := len(outs)
+			mu.Unlock()
+
+			body := pdfA
+			if mine == 2 {
+				body = pdfB
+			}
+			f, err := os.OpenFile(out, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			if err != nil {
+				return err
+			}
+			if _, err := f.Write(body[:8]); err != nil {
+				f.Close()
+				return err
+			}
+			if err := f.Sync(); err != nil {
+				f.Close()
+				return err
+			}
+			mu.Lock()
+			arrived++
+			if arrived == 2 {
+				close(ready)
+			}
+			mu.Unlock()
+			select {
+			case <-ready:
+			case <-hold:
+			}
+			<-hold
+			if _, err := f.Write(body[8:]); err != nil {
+				f.Close()
+				return err
+			}
+			return f.Close()
+		},
+	}
+	ts := startTestServer(t, s)
+	t.Cleanup(release)
+
+	u := ts.URL + ChromePDFPath + "?path=" + url.QueryEscape(md)
+	type httpResult struct {
+		body []byte
+		code int
+		err  error
+	}
+	results := make(chan httpResult, 2)
+	for range 2 {
+		go func() {
+			resp, err := http.Get(u)
+			if err != nil {
+				results <- httpResult{err: err}
+				return
+			}
+			b, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			results <- httpResult{body: b, code: resp.StatusCode, err: err}
+		}()
+	}
+
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		release()
+		t.Fatal("pdf renders did not overlap")
+	}
+
+	mu.Lock()
+	gotOuts := append([]string(nil), outs...)
+	mu.Unlock()
+	if len(gotOuts) != 2 {
+		release()
+		t.Fatalf("ConvertPDF calls = %d, want 2", len(gotOuts))
+	}
+	if gotOuts[0] == gotOuts[1] {
+		t.Errorf("overlapping misses write %s at the same time", gotOuts[0])
+	}
+	for _, out := range gotOuts {
+		if out == cachePath {
+			t.Errorf("engine was given the served path %s", cachePath)
+		}
+	}
+	if b, err := os.ReadFile(cachePath); err == nil && !bytes.Equal(b, pdfA) && !bytes.Equal(b, pdfB) {
+		t.Errorf("reader saw %d bytes of the served path while the engine was writing", len(b))
+	} else if err != nil && !os.IsNotExist(err) {
+		t.Errorf("reading served path: %v", err)
+	}
+	if err := pruneCache(cacheDir, cachePath, -1, -1, time.Now()); err != nil {
+		t.Error(err)
+	}
+	for _, out := range gotOuts {
+		if _, err := os.Stat(out); err != nil {
+			t.Errorf("in-flight render file removed: %s: %v", out, err)
+		}
+	}
+
+	release()
+	for i := range 2 {
+		select {
+		case r := <-results:
+			if r.err != nil {
+				t.Fatalf("response %d: %v", i, r.err)
+			}
+			if r.code != http.StatusOK {
+				t.Fatalf("response %d: status %d: %s", i, r.code, r.body)
+			}
+			if !bytes.Equal(r.body, pdfA) && !bytes.Equal(r.body, pdfB) {
+				t.Fatalf("response %d is %d bytes, not one complete PDF", i, len(r.body))
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("pdf response did not finish")
+		}
+	}
+
+	resp, err := http.Get(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hit, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("cache hit status %d: %s", resp.StatusCode, hit)
+	}
+	if !bytes.Equal(hit, pdfA) && !bytes.Equal(hit, pdfB) {
+		t.Fatalf("cache hit served %d bytes, not the stored PDF", len(hit))
+	}
+	mu.Lock()
+	calls := len(outs)
+	mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("cache hit ran the engine (%d calls)", calls)
+	}
+
+	// Abandoned temps are still pruned; a temp younger than the cutoff is not.
+	old := filepath.Join(cacheDir, "abandoned.pdf.1.tmp")
+	young := filepath.Join(cacheDir, "young.pdf.2.tmp")
+	if err := os.WriteFile(old, []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(young, []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := st.ModTime().Add(cacheTempCutoff + time.Nanosecond)
+	if err := os.Chtimes(young, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneCache(cacheDir, cachePath, -1, -1, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("abandoned temp still present: %v", err)
+	}
+	if _, err := os.Stat(young); err != nil {
+		t.Fatalf("young temp removed: %v", err)
+	}
+	if cached, err := os.ReadFile(cachePath); err != nil || (!bytes.Equal(cached, pdfA) && !bytes.Equal(cached, pdfB)) {
+		t.Fatalf("prune disturbed the cached PDF: %v (%d bytes)", err, len(cached))
 	}
 }

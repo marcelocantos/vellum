@@ -87,26 +87,46 @@ func (s *Server) handlePDF(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !hit {
+		// The engine writes a unique temp. Rename publishes one complete
+		// PDF; two misses never write cachePath at the same time.
+		tmp, err := os.CreateTemp(cacheRoot, filepath.Base(cachePath)+".*.tmp")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		tmpName := tmp.Name()
+		if err := tmp.Close(); err != nil {
+			_ = os.Remove(tmpName)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		var convErr error
 		if s.ConvertPDF != nil {
-			convErr = s.ConvertPDF(r.Context(), absPath, cachePath)
+			convErr = s.ConvertPDF(r.Context(), absPath, tmpName)
 		} else {
 			// Read the descriptor confine already opened. convert.Convert
 			// would open the path again, and the engine would then fetch
 			// every relative URL from the document's own directory.
 			src, err := io.ReadAll(f)
 			if err != nil {
+				_ = os.Remove(tmpName)
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			convErr = s.renderServedPDF(r.Context(), src, absPath, cachePath)
+			convErr = s.renderServedPDF(r.Context(), src, absPath, tmpName)
 		}
 		if convErr != nil {
 			var se *convert.SoftError
 			if !errors.As(convErr, &se) {
+				_ = os.Remove(tmpName)
 				http.Error(w, convErr.Error(), http.StatusInternalServerError)
 				return
 			}
+		}
+		if err := os.Rename(tmpName, cachePath); err != nil {
+			_ = os.Remove(tmpName)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
 		}
 		if err := writeStamp(cachePath, info); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
