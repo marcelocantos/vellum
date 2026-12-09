@@ -41,6 +41,12 @@ const (
 const (
 	CacheMaxBytes int64 = 50 * 1024 * 1024 // 50 MiB
 	CacheMaxAge         = 7 * 24 * time.Hour
+
+	// cacheTempCutoff is the age past which pruneCache deletes a ".tmp".
+	// Younger temps are still being written (Markdown render, fragment
+	// cache, PDF render). Older ones are crashed writes. Tests pin the
+	// duration; it is not a viewer setting.
+	cacheTempCutoff = time.Hour
 )
 
 // ViewOptions configures a single View call.
@@ -193,6 +199,9 @@ type cacheEntry struct {
 // pruneCache removes age-expired entries, then drops oldest-by-mtime until
 // total size is within maxBytes. keepPath is never deleted. maxAge < 0
 // disables age pruning; maxBytes < 0 disables the size cap.
+//
+// A ".tmp" younger than cacheTempCutoff is left alone, including by the
+// size cap: a render may still be writing it. An older ".tmp" is removed.
 func pruneCache(dir, keepPath string, maxBytes int64, maxAge time.Duration, now time.Time) error {
 	entries, err := listCacheEntries(dir)
 	if err != nil {
@@ -200,24 +209,28 @@ func pruneCache(dir, keepPath string, maxBytes int64, maxAge time.Duration, now 
 	}
 	keepBase := filepath.Base(keepPath)
 
-	// Pass 1: drop write temps and age-expired entries.
+	// Pass 1: drop abandoned write temps and age-expired entries.
 	var kept []cacheEntry
 	for _, e := range entries {
 		if e.path == keepPath || filepath.Base(e.path) == keepBase {
 			kept = append(kept, e)
 			continue
 		}
-		if strings.HasSuffix(e.path, ".tmp") || strings.HasSuffix(e.path, ".stamp") {
+		if strings.HasSuffix(e.path, ".stamp") {
 			// Stamps are companions of the rendered file; drop orphans here
 			// and when the HTML/PDF is deleted below.
-			if strings.HasSuffix(e.path, ".stamp") {
-				rendered := strings.TrimSuffix(e.path, ".stamp")
-				if _, err := os.Stat(rendered); err == nil {
-					kept = append(kept, e)
-					continue
-				}
+			rendered := strings.TrimSuffix(e.path, ".stamp")
+			if _, err := os.Stat(rendered); err == nil {
+				kept = append(kept, e)
+				continue
 			}
 			_ = os.Remove(e.path)
+			continue
+		}
+		if strings.HasSuffix(e.path, ".tmp") {
+			if now.Sub(e.modTime) > cacheTempCutoff {
+				_ = os.Remove(e.path)
+			}
 			continue
 		}
 		if maxAge >= 0 && now.Sub(e.modTime) > maxAge {

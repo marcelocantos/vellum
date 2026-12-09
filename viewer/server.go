@@ -638,12 +638,22 @@ func (s *Server) renderMarkdown(ctx context.Context, absInput string, src io.Rea
 		return err
 	}
 
-	tmp := cachePath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(html), 0o644); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(cachePath), filepath.Base(cachePath)+".*.tmp")
+	if err != nil {
 		return fmt.Errorf("writing cache: %w", err)
 	}
-	if err := os.Rename(tmp, cachePath); err != nil {
-		_ = os.Remove(tmp)
+	tmpName := tmp.Name()
+	if _, err := tmp.Write([]byte(html)); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("writing cache: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("writing cache: %w", err)
+	}
+	if err := os.Rename(tmpName, cachePath); err != nil {
+		_ = os.Remove(tmpName)
 		return fmt.Errorf("finalising cache: %w", err)
 	}
 	if err := writeStamp(cachePath, info); err != nil {
