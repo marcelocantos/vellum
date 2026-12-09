@@ -5,8 +5,9 @@ localhost daemon (`serve-view`: Markdown view server, HTTP MCP listener, and
 T3 Code plugin listener) with a browser-hosted document UI (`viewer/chrome.js`,
 `editor/src/main.js`), plus stateless CLI/MCP conversion commands.
 Repository: vellum. Branch: `filler/lens-state-machines-2026-12-09`.
-This pass is record-only: no builds or test runs, no product-code edits, no
-bullseye targets filed.
+The pass itself filed nothing. Intake on `filler/lens-intake-2026-12-09`
+checked the claimed races in source, corrected the ones below, and filed
+the targets named under Filed targets. No product code was changed.
 
 ## Question
 
@@ -70,26 +71,40 @@ Concrete illegal states and races present on `master`:
    the PUT is in flight, `handle.markSaved(snap)` leaves `dirty === true`, so
    `updateDirty` sees `now === dirty` and returns without invoking `onDirty`,
    and line 1767 (`if (!handle.isDirty()) setEditorState("Saved", "saved")`) is
-   skipped. `edSaving` returns to `0`, but the status stays `"Saving…"` until
-   the next save or full undo.
+   skipped. `edSaving` returns to `0`, but the status stays `"Saving…"`.
+   Undoing back to the snapshot does not clear it: `setEditorState("Saving…", "")`
+   sets `dataset.kind` to `""`, and `onEditorDirty(false)`
+   (`chrome.js:1445-1448`) clears the status only when the kind is
+   `"dirty"`. The text changes when a later save sets a new message, or
+   when the buffer becomes dirty again after that undo.
 2. **Stale `openEditor` race across close-and-reopen while loading**
    (`viewer/chrome.js:1682-1728`). Closing during `Promise.all([editorModule,
    fetchSource()])` and immediately reopening launches a second load with no
-   generation token (unlike `tocFillGen` at line 962). Both completions see
-   `editorIsOpen() === true && !ed`; the first to resolve wins, potentially
-   mounting the earlier source, stamp, and selection.
+   generation token (unlike `tocFillGen` at line 962). The callback that
+   runs first sees `editorIsOpen() === true && !ed` and mounts; the other
+   sees `ed` set and returns. When the earlier load finishes first, it
+   mounts that source, stamp, and selection.
 3. **Unserialized `reloadEditorFromDisk()`** (`viewer/chrome.js:1781-1796`).
    Two rapid watch stamps while clean issue two concurrent `fetchSource()`
    calls with no generation guard; an older response can overwrite a newer
    buffer and `edStamp`.
 4. **Watch `"delete"` and `"rename"` ignore `editorIsOpen()`**
-   (`viewer/chrome.js:641-663`, `2284-2288`). Receiving `"delete"` permanently
-   closes the watch socket (`closed = true`) and unhides `goneEl` while the
-   editor is open; `document` keydown checks `goneEl` first (line 2285), so
-   Escape dismisses the hidden `goneEl` instead of closing the editor.
-   Receiving `"rename"` closes the socket and calls `location.replace(...)`
-   even with unsaved edits; if `beforeunload` lets the user cancel, the watch
-   socket is permanently dead.
+   (`viewer/chrome.js:641-663`). The `editorIsOpen` check is only on the
+   stamp branch (line 678). `"delete"` sets `closed = true`, so
+   `scheduleReconnect` never runs, and calls `showGone()`. `goneEl` is a
+   `.vellum-consent` dialog at z-index 40 (`viewer/chrome.css:882-885`);
+   the editor is z-index 30 (`chrome.css:1042-1045`), so the dialog covers
+   the editor. It is shown, not hidden. Escape does not dismiss it instead
+   of closing the editor when focus is in CodeMirror: the editor's Escape
+   binding calls `closeEditor` and does not set `stopPropagation`
+   (`editor/src/main.js:183-192`; the bundled CodeMirror 6.43 keymap stops
+   propagation only when the binding asks), so the event then reaches the
+   document listener (`chrome.js:2285`), which hides `goneEl` as well.
+   After Dismiss, the editor of a deleted file is still open and the watch
+   stays closed. `"rename"` sets `closed` and calls `location.replace`
+   with no editor check. `beforeunload` (`chrome.js:1919-1923`) can cancel
+   that navigation when the buffer is dirty; the watch is already closed,
+   so it stays dead.
 5. **`"Save and close"` dead-ends when `edSaving > 0`**
    (`viewer/chrome.js:1742, 1840-1842`). `saveEditor()` immediately returns
    `Promise.resolve(false)`, leaving the unsaved-changes banner up with no
@@ -99,7 +114,11 @@ Concrete illegal states and races present on `master`:
    write lands before our HTTP response returns, `editorNoticeStamp` drops the
    external stamp on `if (!ed || edSaving || stamp === edStamp) return`; when
    our PUT response arrives, `edStamp` adopts our older stamp and the clean
-   editor never follows the external write.
+   editor never follows the external write while it stays open. Close
+   still reloads: the dropped stamp sets `viewStale` before that return
+   when `stamp !== loadStamp`. A later edit does not silently overwrite
+   the external bytes; the next save sends the PUT's older stamp and the
+   server answers 409.
 
 Related minor issues in the same file:
 - Consent cancellation is duplicated in 3 handlers (`chrome.js:759-765`,
@@ -108,21 +127,30 @@ Related minor issues in the same file:
   `editorRoot`, `lightbox`, mobile `toc`) is ad hoc in `document.keydown`
   (`1931`, `2284-2312`), and `scheduleFocusScrollPane` (`303-304`, `314-315`)
   forgets `consentEl` and `goneEl`.
-- **Deferred-fragment duplicate fetch during retry backoff**
-  (`viewer/chrome.js:1322-1329, 1363`): `el.removeAttribute("data-vellum-loading")`
-  runs *before* scheduling the transient 1 s / 3 s `setTimeout`, while
-  `.is-loading` stays set. Clicking the placeholder during backoff passes both
-  `!el.classList.contains("is-failed")` and `data-vellum-loading !== "1"`,
-  launching a second concurrent fetch alongside the pending timer.
+- **Deferred-fragment click during retry backoff does not start a second
+  fetch.** `load` (`viewer/chrome.js:1294-1296`) returns when
+  `data-vellum-loading` is `"1"` and sets that attribute synchronously,
+  before `fetch`. The catch (1322-1328) clears the attribute and then
+  schedules the 1 s / 3 s timer, and `.is-loading` stays set, so the
+  placeholder is still clickable (`1363` only refuses `.is-failed`).
+  The click and the timer cannot both pass the guard: whichever `load`
+  runs first holds the flag, and the other returns. The timer is not
+  cleared, so after the click's attempt releases the flag an earlier
+  timer can start another attempt. That is a sequential extra try, not
+  a concurrent fetch. Intake drops the duplicate-fetch bug.
 
-**Classification:** Characterisation ratchet is **mechanical**; consolidating
-the editor/session flags and fixing the edge transitions is **design** (changes
-observable edge-case behaviour; owner decides `delete`/`rename` semantics while
-editing). To earn its place, the rewrite must **shrink** line count and places
-to read by replacing the 23 scattered imperative DOM writes (`setEditorState`,
-`showEditorBanner`, `hideEditorBanner`, `editorSaveBtn.disabled`) with one
-`edState` (`phase` + `openGen`/`reloadGen`) and one `syncEditorUI()` function —
-not by adding a verbose JS action/effect-table framework.
+**Classification:** Characterisation ratchet is **mechanical** (filed as
+🎯T112, and the rows pin these edges as today's behavior). Consolidating
+the flags was the design candidate. Intake did not file it. A single
+`edState` plus `syncEditorUI` would move the banner and status writes;
+it would not shrink `viewer/chrome.js`. The selection mapping
+(`chrome.js:1530-1674`), the fetches, and the per-transition banner
+actions stay. The deferred click is not a concurrent fetch, so that
+part of the rewrite has no race to remove. Deduplicating the three
+consent-cancel copies saves a handful of lines and is not a state
+machine. `delete` / `rename` while editing would change what the user
+sees; that decision is unfiled, and 🎯T112's rows have to be edited on
+purpose if it is taken.
 
 ### 2. Server optimistic-concurrency lost-update race on `PUT /_vellum/edit` (`viewer/edit.go:166-182`)
 
@@ -137,11 +165,13 @@ expected` → `writeServed` on the exact same Markdown files **without holding
 stamp, or a `PUT /_vellum/edit` racing a `POST /_vellum/task-toggle` with the
 same stamp, can both pass the stamp check and silently overwrite each other.
 
-**Classification:** **Mechanical** (once a concurrent characterisation test is
-in place): acquiring `s.writeMu` around lines 166–182 of `viewer/edit.go`
-matches `handleTaskToggle`, introduces no nested locks (`writeServed` does not
-lock `writeMu`), and enforces the documented 409 contract under concurrency
-with zero external behaviour change on serialized requests.
+**Classification:** **Bug**, not a mechanical lock-first change. The 409
+contract is already what a single-threaded PUT does. Two writers that
+both passed the stamp check both return success. 🎯T114 tells the maker
+to land a failing test before touching `handleEdit`. Holding `writeMu`
+around lines 166–182 (not across reading the body) matches
+`handleTaskToggle` and does not nest (`writeServed` does not lock
+`writeMu`); it counts only when dropping it fails that test.
 
 ### 3. Server render-job & cache concurrency edge cases (`viewer/server.go`, `viewer/actions.go`, `viewer/viewer.go`, `viewer/lazy.go`, `viewer/fit_remote.go`)
 
@@ -163,16 +193,22 @@ blocking transition tests.
    serve a partially written file.
 3. **`flightGroup.do` leaks on panic** (`viewer/lazy.go:167-175`): `delete(g.calls,
    key)` and `close(c.done)` are not in a `defer`, so a panic in `fn()` leaves
-   the key wedged forever and deadlocks all waiting goroutines.
+   the key wedged forever and deadlocks all waiting goroutines. A defer that
+   only deletes and closes would unblock the waiters with a nil error and a
+   nil result, and `renderFragmentsCached` would treat that as a finished
+   render. The waiter has to see the failure (🎯T115).
 4. **`remoteFits` bypasses `s.now()`** (`viewer/fit_remote.go:71, 88, 108`):
    calls `time.Now()` directly instead of `s.now()`, so the `remoteFitTTL`
    (1 h) and `remoteFitFailedTTL` (10 m) expiry transitions cannot be ratcheted
    in unit tests.
 
-**Classification:** **Mechanical** (local fixes guarded by unit tests; no
-architecture or wire-format change). Adding a full `flightGroup` to
-`cachedHTML` / `handlePDF` is optional; unique temp files + atomic rename +
-skipping young `.tmp` files in `pruneCache` already eliminates corruption.
+**Classification:** The temp and PDF races, and the panic leak, are
+**mechanical** (🎯T116, 🎯T117, 🎯T115). The `time.Now` calls are real, and
+they are not a separate race: 🎯T113 includes switching them to `s.now()`
+so the 1 h and 10 m bounds can be crossed without sleeping. When `Now`
+is nil that is still `time.Now()`. Adding a full `flightGroup` to
+`cachedHTML` / `handlePDF` is not required; unique temps, rename, and
+leaving a young `.tmp` alone remove the torn writes.
 
 ### 4. Server file watcher (`viewer/watch.go`, `watch_darwin.go`, `watch_other.go`) — already an explicit state machine; test gaps only
 
@@ -196,62 +232,28 @@ Two small items are worth noting:
   the pre-error stamp). Cleaning `pathNote` into a tagged enum only pays off if
   net lines stay flat or fall.
 
-## Proposed targets
+## Filed targets
 
-Desired states for intake. Not filed. Ratchets come first; implementation
-targets depend on their ratchet.
+Intake on 2026-12-09. Ratchets first. Race tests that fail on today's
+code are their own targets, so the ratchets can land while the races
+are still open.
 
-1. **Client lifecycle characterisation ratchet (Mechanical).**
-   A fast, deterministic Node test suite wired into `cv gate` (no browser
-   required) that drives the existing `viewer/chrome.js` editor, watch/reload,
-   task-toggle, and deferred-fragment lifecycles through every transition they
-   allow today, pinning boundary constants on both sides (`RETRY_DELAYS_MS` cap
-   of 2 retries, watch backoff steps `1000/2000/5000/15000 ms`,
-   `SEL_PRESS_TTL_MS` 2000 ms). Verified by mutating both conditions and
-   constants in `chrome.js` and confirming each mutation fails a named row.
-   Trade-off: adds a Node test step to `cv gate` (Node is already a required
-   dependency for KaTeX/mmdc).
+- 🎯T112 — mechanical ratchet. Node characterisation of `viewer/chrome.js` (editor, watch/toggle, deferred fragments) in `cv gate`, boundaries on both sides. The editor-edge rows pin today's behavior, including the six editor and watch defects, so a fix edits the row on purpose. The Escape sentence in the delete defect was wrong and is not what the row pins.
+- 🎯T113 — mechanical ratchet. `pathMachine` table via a fake `pathSource`, `watchQuiescence` (50 ms) and the two 400 ms reopen sleeps in `pathMachine.run` on both sides (not `pollWatch`'s idle poll), and `remoteFit` freshness via `s.now()` at just under and at 1 h and 10 m.
+- 🎯T114 — bug. Lost update on `PUT /_vellum/edit` against another PUT or a task-toggle that read the same stamp. The maker writes a deterministic failing test before changing `handleEdit`.
+- 🎯T115 — mechanical, depends on 🎯T113. `flightGroup.do` panic releases the key, and a waiter does not treat an empty result as success.
+- 🎯T116 — mechanical, depends on 🎯T113. Markdown cache misses do not share one temp; `pruneCache` leaves a temp that is still being written and still drops an abandoned temp past a named cutoff.
+- 🎯T117 — mechanical, depends on 🎯T113 and 🎯T116. PDF cache misses do not write the served path in place.
 
-2. **Server lifecycle characterisation ratchet (Mechanical).**
-   Added to `go test ./viewer/...` (`cv gate`):
-   - deterministic table test covering every `(watchState, event)` cell of
-     `pathMachine` via a fake `pathSource`, pinning `watchQuiescence` (50 ms)
-     and reopen backoff (400 ms) on both sides;
-   - concurrency tests for `PUT /_vellum/edit` vs `PUT /_vellum/edit` and
-     `POST /_vellum/task-toggle` with the same stamp, `flightGroup.do`
-     including panic recovery, `remoteFit` TTL boundaries (`1h` / `10m`), and
-     concurrent cache-miss `cachedHTML`/`handlePDF` + `pruneCache`.
-
-3. **Close server write & cache concurrency races (Mechanical; depends on Target 2).**
-   - Acquire `s.writeMu` around the stat-check-write critical section in
-     `handleEdit` PUT (`viewer/edit.go:166-182`).
-   - Wrap `flightGroup.do` cleanup (`delete` + `close`) in `defer`
-     (`viewer/lazy.go:167-175`).
-   - Use `s.now()` in `viewer/fit_remote.go` (`knownRemoteFit`,
-     `measureRemote`).
-   - Use `os.CreateTemp` + rename in `renderMarkdown` (`viewer/server.go:641`)
-     and `handlePDF` (`viewer/actions.go:89-115`), and leave recent `.tmp`
-     files untouched in `pruneCache` (`viewer/viewer.go:210`).
-   - Acceptance: Target 2's concurrency and TTL tests pass under `-race`;
-     structural mutation sites unchanged or fewer.
-
-4. **Consolidate `viewer/chrome.js` editor, watch/toggle, and deferred-fragment state (Design — owner decision required; depends on Target 1).**
-   - Replace the 10 scattered editor flags and 23 imperative DOM writes with a
-     single `edState` object (`phase` enum + `openGen`/`reloadGen` + `dirty` +
-     `viewStale`) and one `syncEditorUI()` projection; unify modal overlay
-     precedence and deduplicate the 3 consent-cancel handlers; replace the
-     deferred-fragment boolean/class mix with one `data-vellum-state`
-     (`pending | loading | retrying | failed`).
-   - Fixes all 6 concrete editor/watch bugs and the deferred-fragment
-     retry-click race listed in Finding 1.
-   - Owner decision required on desired transitions when `"delete"` or
-     `"rename"` arrives over `/_vellum/watch` while the editor has unsaved
-     edits (e.g. show an in-editor banner and keep the buffer saveable, rather
-     than unhiding `goneEl` underneath or forcing `location.replace`).
-   - Acceptance: `chrome.js` editor/session state-bearing fields fall from
-     12 → ≤6, mutation sites from 40 → ≤15, representable core states from
-     1,024 → ≤16, **and** total lines of `viewer/chrome.js` for those sections
-     fall; Target 1 updated to pin the fixed transitions.
+Not filed: consolidating `viewer/chrome.js` into one editor state object.
+It would not shrink the file (Finding 1). The six editor/watch edges are
+real after the corrections above, except the claim that Escape dismisses
+the deleted dialog instead of closing the editor, which is not. They
+stay as named rows on 🎯T112. `delete` / `rename` while the editor is
+open is an owner decision and has no target. The deferred-fragment
+concurrent click is not in the code and has no target. `pathNote`'s
+booleans, and `run` leaving `published` set across the reopen sleep,
+stay notes: a tagged enum does not pay for itself on line count.
 
 ## Not findings
 
