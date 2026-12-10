@@ -6,6 +6,7 @@ package viewer
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -488,5 +489,160 @@ func TestOverlappingPDFCacheMisses(t *testing.T) {
 	}
 	if cached, err := os.ReadFile(cachePath); err != nil || (!bytes.Equal(cached, pdfA) && !bytes.Equal(cached, pdfB)) {
 		t.Fatalf("prune disturbed the cached PDF: %v (%d bytes)", err, len(cached))
+	}
+}
+
+// TestOverlappingCLIRenderAndReader: View's PDF path shares the cache
+// file an HTTP download serves. A reader during the render must see a
+// complete PDF, the previous one or the finished one.
+func TestOverlappingCLIRenderAndReader(t *testing.T) {
+	dir := t.TempDir()
+	md := filepath.Join(dir, "report.md")
+	if err := os.WriteFile(md, []byte("# Report\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	abs, err := filepath.Abs(md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := filepath.Join(dir, "cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(cacheDir, cacheName(abs, ".pdf"))
+	pdfA := fakePDF('A')
+	pdfB := fakePDF('B')
+	if err := os.WriteFile(cachePath, pdfA, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	started := make(chan struct{})
+	hold := make(chan struct{})
+	var holdOnce sync.Once
+	release := func() { holdOnce.Do(func() { close(hold) }) }
+	t.Cleanup(release)
+
+	var outPath string
+	errc := make(chan error, 1)
+	go func() {
+		_, viewErr := View(context.Background(), abs, &ViewOptions{
+			Format:   FormatPDF,
+			CacheDir: cacheDir,
+			Open:     func(string) error { return nil },
+			Convert: func(_ context.Context, _, out string) error {
+				outPath = out
+				f, err := os.OpenFile(out, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+				if err != nil {
+					return err
+				}
+				if _, err := f.Write(pdfB[:8]); err != nil {
+					f.Close()
+					return err
+				}
+				if err := f.Sync(); err != nil {
+					f.Close()
+					return err
+				}
+				close(started)
+				<-hold
+				if _, err := f.Write(pdfB[8:]); err != nil {
+					f.Close()
+					return err
+				}
+				return f.Close()
+			},
+		})
+		errc <- viewErr
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		release()
+		t.Fatal("CLI render did not start")
+	}
+
+	if outPath == cachePath {
+		t.Errorf("CLI render wrote the served path %s", cachePath)
+	}
+	got, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Errorf("reading served path: %v", err)
+	} else if !bytes.Equal(got, pdfA) && !bytes.Equal(got, pdfB) {
+		t.Errorf("reader saw %d bytes of the served path while the engine was writing", len(got))
+	}
+
+	release()
+	select {
+	case err := <-errc:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("CLI render did not finish")
+	}
+	final, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(final, pdfB) {
+		t.Fatalf("cache path holds %d bytes, want the finished PDF", len(final))
+	}
+	if outPath != "" {
+		if _, err := os.Stat(outPath); !os.IsNotExist(err) {
+			t.Fatalf("temp still present after rename: %v", err)
+		}
+	}
+}
+
+func TestCLIRenderFailureRemovesTemp(t *testing.T) {
+	dir := t.TempDir()
+	md := filepath.Join(dir, "report.md")
+	if err := os.WriteFile(md, []byte("# Report\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	abs, err := filepath.Abs(md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := filepath.Join(dir, "cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(cacheDir, cacheName(abs, ".pdf"))
+	pdfA := fakePDF('A')
+	if err := os.WriteFile(cachePath, pdfA, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = View(context.Background(), abs, &ViewOptions{
+		Format:   FormatPDF,
+		CacheDir: cacheDir,
+		Open:     func(string) error { return nil },
+		Convert: func(_ context.Context, _, out string) error {
+			if err := os.WriteFile(out, []byte("partial"), 0o644); err != nil {
+				return err
+			}
+			return errors.New("engine failed")
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "engine failed") {
+		t.Fatalf("View err = %v, want engine failed", err)
+	}
+	got, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, pdfA) {
+		t.Fatalf("failed render replaced the cache with %d bytes", len(got))
+	}
+	dents, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range dents {
+		if strings.HasSuffix(d.Name(), ".tmp") {
+			t.Fatalf("temp left behind: %s", d.Name())
+		}
 	}
 }
