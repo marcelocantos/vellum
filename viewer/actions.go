@@ -79,6 +79,7 @@ func (s *Server) handlePDF(w http.ResponseWriter, r *http.Request) {
 	maxAge := effectiveMaxAge(s.MaxAge)
 
 	hit := false
+	served := cachePath
 	if st, err := os.Stat(cachePath); err == nil && !st.IsDir() {
 		ageOK := maxAge < 0 || now().Sub(st.ModTime()) <= maxAge
 		if ageOK && stampMatches(cachePath, info) {
@@ -123,14 +124,16 @@ func (s *Server) handlePDF(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := os.Rename(tmpName, cachePath); err != nil {
-			_ = os.Remove(tmpName)
+		served, err = publishCache(tmpName, cachePath)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if err := writeStamp(cachePath, info); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+		if served == cachePath {
+			if err := writeStamp(cachePath, info); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 		}
 	}
 	_ = pruneCache(cacheRoot, cachePath, effectiveMaxBytes(s.MaxBytes), maxAge, now())
@@ -139,7 +142,7 @@ func (s *Server) handlePDF(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.Header().Set("Cache-Control", "no-store")
-	http.ServeFile(w, r, cachePath)
+	http.ServeFile(w, r, served)
 }
 
 // renderServedPDF renders markdown already read from a served file.

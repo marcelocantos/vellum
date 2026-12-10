@@ -161,8 +161,11 @@ func viewPDF(ctx context.Context, absInput string, info os.FileInfo, opts *ViewO
 			_ = os.Chtimes(cachePath, now(), now())
 		}
 	}
+	opened := cachePath
 	if !hit {
-		if err := renderToCache(ctx, absInput, cachePath, opts); err != nil {
+		var err error
+		opened, err = renderToCache(ctx, absInput, cachePath, opts)
+		if err != nil {
 			var se *convert.SoftError
 			if !errors.As(err, &se) {
 				return "", err
@@ -176,10 +179,10 @@ func viewPDF(ctx context.Context, absInput string, info os.FileInfo, opts *ViewO
 	if openFn == nil {
 		openFn = openPath
 	}
-	if err := openFn(cachePath); err != nil {
-		return cachePath, fmt.Errorf("opening %s: %w", cachePath, err)
+	if err := openFn(opened); err != nil {
+		return opened, fmt.Errorf("opening %s: %w", opened, err)
 	}
-	return cachePath, nil
+	return opened, nil
 }
 
 func effectiveMaxBytes(override int64) int64 {
@@ -302,7 +305,27 @@ func listCacheEntries(dir string) ([]cacheEntry, error) {
 	return out, nil
 }
 
-func renderToCache(ctx context.Context, absInput, cachePath string, opts *ViewOptions) error {
+// publishCache moves a finished temp onto cachePath and returns the path
+// to read. Replacing a file another process holds open fails on Windows,
+// and that holder can be a download or a PDF viewer for as long as the
+// open lasts, so retrying the rename cannot finish this request. The
+// temp, which holds the complete write, is then the path to read.
+// pruneCache keeps a ".tmp" until cacheTempCutoff. The caller stamps
+// cachePath only when this returns cachePath, so a temp left in place
+// does not record the new source against the previous bytes. Any other
+// rename error removes the temp.
+func publishCache(tmpName, cachePath string) (string, error) {
+	if err := os.Rename(tmpName, cachePath); err != nil {
+		if renameDestInUse(err) {
+			return tmpName, nil
+		}
+		_ = os.Remove(tmpName)
+		return "", fmt.Errorf("finalising cache: %w", err)
+	}
+	return cachePath, nil
+}
+
+func renderToCache(ctx context.Context, absInput, cachePath string, opts *ViewOptions) (string, error) {
 	// PDF only — HTML is served by Server (one GET = one convert).
 	// The engine writes a unique temp beside the cache file. Rename
 	// publishes one complete PDF, so a reader of cachePath (an HTTP
@@ -310,21 +333,21 @@ func renderToCache(ctx context.Context, absInput, cachePath string, opts *ViewOp
 	cOpts := &convert.Options{Style: opts.Style, Backend: opts.Backend}
 	if opts.Convert == nil {
 		if err := convert.CheckDeps(opts.Backend); err != nil {
-			return err
+			return "", err
 		}
 	}
 	info, err := os.Stat(absInput)
 	if err != nil {
-		return fmt.Errorf("stamp stat source: %w", err)
+		return "", fmt.Errorf("stamp stat source: %w", err)
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(cachePath), filepath.Base(cachePath)+".*.tmp")
 	if err != nil {
-		return fmt.Errorf("writing cache: %w", err)
+		return "", fmt.Errorf("writing cache: %w", err)
 	}
 	tmpName := tmp.Name()
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpName)
-		return fmt.Errorf("writing cache: %w", err)
+		return "", fmt.Errorf("writing cache: %w", err)
 	}
 	var convErr error
 	if opts.Convert != nil {
@@ -336,19 +359,24 @@ func renderToCache(ctx context.Context, absInput, cachePath string, opts *ViewOp
 		var se *convert.SoftError
 		if !errors.As(convErr, &se) {
 			_ = os.Remove(tmpName)
-			return convErr
+			return "", convErr
 		}
 	}
-	if err := os.Rename(tmpName, cachePath); err != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("finalising cache: %w", err)
+	served, err := publishCache(tmpName, cachePath)
+	if err != nil {
+		return "", err
 	}
 	// A soft error still produced a PDF. Leave the stamp stale so the
 	// next view renders again.
 	if convErr != nil {
-		return convErr
+		return served, convErr
 	}
-	return writeStamp(cachePath, info)
+	if served == cachePath {
+		if err := writeStamp(cachePath, info); err != nil {
+			return "", err
+		}
+	}
+	return served, nil
 }
 
 func cacheName(absPath string, ext string) string {
