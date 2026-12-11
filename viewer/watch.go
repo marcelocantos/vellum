@@ -185,6 +185,13 @@ type pathMachine struct {
 	published string
 	src       pathSource
 	stop      chan struct{}
+
+	// Test hooks, nil in production. clock replaces time.Now for
+	// quiescence deadlines; after replaces the reopen timer; openSource
+	// replaces openPathSource.
+	clock      func() time.Time
+	after      func(time.Duration) <-chan time.Time
+	openSource func(path string, stop <-chan struct{}) (pathSource, error)
 }
 
 type watchSub struct {
@@ -296,6 +303,14 @@ func (m *pathMachine) stopped() bool {
 }
 
 func (m *pathMachine) sleep(d time.Duration) bool {
+	if m.after != nil {
+		select {
+		case <-m.stop:
+			return false
+		case <-m.after(d):
+			return true
+		}
+	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
@@ -304,6 +319,20 @@ func (m *pathMachine) sleep(d time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+func (m *pathMachine) now() time.Time {
+	if m.clock != nil {
+		return m.clock()
+	}
+	return time.Now()
+}
+
+func (m *pathMachine) open() (pathSource, error) {
+	if m.openSource != nil {
+		return m.openSource(m.path, m.stop)
+	}
+	return openPathSource(m.path, m.stop)
 }
 
 func (m *pathMachine) publish(msg string) {
@@ -334,7 +363,7 @@ func (m *pathMachine) run() {
 		if m.stopped() {
 			return
 		}
-		src, err := openPathSource(m.path, m.stop)
+		src, err := m.open()
 		if err != nil || m.stopped() {
 			if src != nil {
 				src.close()
@@ -413,7 +442,7 @@ func (m *pathMachine) loop(src pathSource, state *watchState, deadline *time.Tim
 				return err
 			}
 			if note == (pathNote{}) {
-				*deadline = time.Now().Add(watchQuiescence)
+				*deadline = m.now().Add(watchQuiescence)
 				continue
 			}
 		}
@@ -439,7 +468,7 @@ func (m *pathMachine) loop(src pathSource, state *watchState, deadline *time.Tim
 					continue
 				}
 			}
-			*deadline = time.Now().Add(watchQuiescence)
+			*deadline = m.now().Add(watchQuiescence)
 			*state = watchSettling
 		}
 	}

@@ -68,7 +68,7 @@ func (s *Server) knownRemoteFit(src string) (fit svgfit.Fit, ok, known bool) {
 	default:
 		return svgfit.Fit{}, false, false
 	}
-	if !r.fresh(time.Now()) {
+	if !r.fresh(s.now()) {
 		return svgfit.Fit{}, false, false
 	}
 	return r.fit, r.ok, true
@@ -85,7 +85,7 @@ func (s *Server) measureRemote(ctx context.Context, src string) (svgfit.Fit, boo
 	if r != nil {
 		select {
 		case <-r.done:
-			if !r.fresh(time.Now()) {
+			if !r.fresh(s.now()) {
 				r = nil
 			}
 		default:
@@ -105,7 +105,7 @@ func (s *Server) measureRemote(ctx context.Context, src string) (svgfit.Fit, boo
 		if err == nil {
 			r.fit, r.ok = svgfit.Measure(data)
 		}
-		r.at = time.Now()
+		r.at = s.now()
 		close(r.done)
 	}
 	select {
