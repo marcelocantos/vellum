@@ -6,6 +6,7 @@ package viewer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -167,12 +168,34 @@ func (g *flightGroup) do(key string, fn func() (map[string]convert.FragmentResul
 	c := &flightCall{done: make(chan struct{})}
 	g.calls[key] = c
 	g.mu.Unlock()
+	// Cleanup is deferred so a panic in fn (net/http recovers it inside a
+	// handler) still releases the key and wakes the waiters. A panic is
+	// recorded as an error, never as a nil error with an empty result, so
+	// a waiter cannot mistake it for a finished render. The panic then
+	// continues in the caller that ran fn.
+	finished := false
+	defer func() {
+		if !finished {
+			p := recover()
+			c.res, c.err = nil, fmt.Errorf("render did not complete: %v", p)
+			g.release(key, c)
+			if p != nil { // nil only when fn called runtime.Goexit
+				panic(p)
+			}
+			return
+		}
+		g.release(key, c)
+	}()
 	c.res, c.err = fn()
+	finished = true
+	return c.res, c.err
+}
+
+func (g *flightGroup) release(key string, c *flightCall) {
 	g.mu.Lock()
 	delete(g.calls, key)
 	g.mu.Unlock()
 	close(c.done)
-	return c.res, c.err
 }
 
 // renderFragmentsCached returns a result for every fragment in frags,

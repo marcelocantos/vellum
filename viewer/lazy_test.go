@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/marcelocantos/vellum/convert"
@@ -160,6 +161,69 @@ func TestFlightGroup_CoalescesSameKey(t *testing.T) {
 	if _, _ = g.do("k", fn); runs.Load() != 2 {
 		t.Fatalf("post-landing call did not run: %d", runs.Load())
 	}
+}
+
+func TestFlightGroup_PanicReleasesKeyAndWaiterSeesError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g flightGroup
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		panicked := make(chan any, 1)
+		go func() {
+			defer func() { panicked <- recover() }()
+			g.do("k", func() (map[string]convert.FragmentResult, error) {
+				close(entered)
+				<-release
+				panic("boom")
+			})
+		}()
+		<-entered
+		synctest.Wait() // leader is blocked inside fn; the key is held
+
+		type outcome struct {
+			res map[string]convert.FragmentResult
+			err error
+		}
+		waiter := make(chan outcome, 1)
+		go func() {
+			res, err := g.do("k", func() (map[string]convert.FragmentResult, error) {
+				t.Error("waiter ran fn; it should have joined the flight")
+				return nil, nil
+			})
+			waiter <- outcome{res, err}
+		}()
+		// Returns only once the waiter is blocked on the in-flight call.
+		// A sleep cannot say that: the waiter sets a flag before it enters do.
+		synctest.Wait()
+		close(release)
+
+		select {
+		case p := <-panicked:
+			if p != "boom" {
+				t.Fatalf("panic value %#v, want the original boom", p)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("panicking caller never returned")
+		}
+		select {
+		case o := <-waiter:
+			if o.err == nil || o.res != nil {
+				t.Fatalf("waiter got res=%v err=%v; a panic must be an error and a nil result", o.res, o.err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("waiter is still blocked: the key was not released on panic")
+		}
+
+		// The key is free again: a later call runs fn.
+		var ran bool
+		res, err := g.do("k", func() (map[string]convert.FragmentResult, error) {
+			ran = true
+			return map[string]convert.FragmentResult{"a": {HTML: "x"}}, nil
+		})
+		if !ran || err != nil || res["a"].HTML != "x" {
+			t.Fatalf("later call: ran=%v res=%v err=%v", ran, res, err)
+		}
+	})
 }
 
 func TestServer_ShellFirstThenFragmentsOnDemand(t *testing.T) {
