@@ -162,6 +162,69 @@ func TestFlightGroup_CoalescesSameKey(t *testing.T) {
 	}
 }
 
+func TestFlightGroup_PanicReleasesKeyAndWaiterSeesError(t *testing.T) {
+	var g flightGroup
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	panicked := make(chan any, 1)
+	go func() {
+		defer func() { panicked <- recover() }()
+		g.do("k", func() (map[string]convert.FragmentResult, error) {
+			close(entered)
+			<-release
+			panic("boom")
+		})
+	}()
+	<-entered
+
+	type outcome struct {
+		res map[string]convert.FragmentResult
+		err error
+	}
+	waiter := make(chan outcome, 1)
+	var waitStarted atomic.Bool
+	go func() {
+		waitStarted.Store(true)
+		res, err := g.do("k", func() (map[string]convert.FragmentResult, error) {
+			t.Error("waiter ran fn; it should have joined the flight")
+			return nil, nil
+		})
+		waiter <- outcome{res, err}
+	}()
+	for !waitStarted.Load() {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(10 * time.Millisecond) // let the waiter queue behind the flight
+	close(release)
+
+	select {
+	case p := <-panicked:
+		if p == nil {
+			t.Fatal("the panicking caller must keep panicking")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("panicking caller never returned")
+	}
+	select {
+	case o := <-waiter:
+		if o.err == nil {
+			t.Fatalf("waiter got success (res=%v) from a flight whose fn panicked", o.res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter is still blocked: the key was not released on panic")
+	}
+
+	// The key is free again: a later call runs fn.
+	var ran bool
+	res, err := g.do("k", func() (map[string]convert.FragmentResult, error) {
+		ran = true
+		return map[string]convert.FragmentResult{"a": {HTML: "x"}}, nil
+	})
+	if !ran || err != nil || res["a"].HTML != "x" {
+		t.Fatalf("later call: ran=%v res=%v err=%v", ran, res, err)
+	}
+}
+
 func TestServer_ShellFirstThenFragmentsOnDemand(t *testing.T) {
 	dir, md := writeDoc(t, lazyDoc)
 	var renders atomic.Int64
