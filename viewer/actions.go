@@ -79,6 +79,7 @@ func (s *Server) handlePDF(w http.ResponseWriter, r *http.Request) {
 	maxAge := effectiveMaxAge(s.MaxAge)
 
 	hit := false
+	served := cachePath
 	if st, err := os.Stat(cachePath); err == nil && !st.IsDir() {
 		ageOK := maxAge < 0 || now().Sub(st.ModTime()) <= maxAge
 		if ageOK && stampMatches(cachePath, info) {
@@ -87,30 +88,52 @@ func (s *Server) handlePDF(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !hit {
+		// The engine writes a unique temp. Rename publishes one complete
+		// PDF; two misses never write cachePath at the same time.
+		tmp, err := os.CreateTemp(cacheRoot, filepath.Base(cachePath)+".*.tmp")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		tmpName := tmp.Name()
+		if err := tmp.Close(); err != nil {
+			_ = os.Remove(tmpName)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		var convErr error
 		if s.ConvertPDF != nil {
-			convErr = s.ConvertPDF(r.Context(), absPath, cachePath)
+			convErr = s.ConvertPDF(r.Context(), absPath, tmpName)
 		} else {
 			// Read the descriptor confine already opened. convert.Convert
 			// would open the path again, and the engine would then fetch
 			// every relative URL from the document's own directory.
 			src, err := io.ReadAll(f)
 			if err != nil {
+				_ = os.Remove(tmpName)
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			convErr = s.renderServedPDF(r.Context(), src, absPath, cachePath)
+			convErr = s.renderServedPDF(r.Context(), src, absPath, tmpName)
 		}
 		if convErr != nil {
 			var se *convert.SoftError
 			if !errors.As(convErr, &se) {
+				_ = os.Remove(tmpName)
 				http.Error(w, convErr.Error(), http.StatusInternalServerError)
 				return
 			}
 		}
-		if err := writeStamp(cachePath, info); err != nil {
+		served, err = publishCache(tmpName, cachePath)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
+		}
+		if served == cachePath {
+			if err := writeStamp(cachePath, info); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 		}
 	}
 	_ = pruneCache(cacheRoot, cachePath, effectiveMaxBytes(s.MaxBytes), maxAge, now())
@@ -119,7 +142,12 @@ func (s *Server) handlePDF(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.Header().Set("Cache-Control", "no-store")
-	http.ServeFile(w, r, cachePath)
+	http.ServeFile(w, r, served)
+	if served != cachePath {
+		// The rename could not replace a cache file another process
+		// held open; the temp has been sent and is not needed again.
+		_ = os.Remove(served)
+	}
 }
 
 // renderServedPDF renders markdown already read from a served file.

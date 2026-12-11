@@ -585,16 +585,24 @@ func (s *Server) cachedHTML(ctx context.Context, absPath string) (shell []byte, 
 			_ = os.Chtimes(cachePath, now, now)
 		}
 	}
+	readPath := cachePath
 	if !hit {
-		if err := s.renderMarkdown(ctx, absPath, f, info, cachePath); err != nil {
+		var rerr error
+		readPath, rerr = s.renderMarkdown(ctx, absPath, f, info, cachePath)
+		if rerr != nil {
 			var se *convert.SoftError
-			if !errors.As(err, &se) {
-				return nil, "", err
+			if !errors.As(rerr, &se) {
+				return nil, "", rerr
 			}
 		}
 	}
 	_ = pruneCache(cacheRoot, cachePath, effectiveMaxBytes(s.MaxBytes), maxAge, now)
-	shell, err = os.ReadFile(cachePath)
+	shell, err = os.ReadFile(readPath)
+	if readPath != cachePath {
+		// The render could not replace a cache file another process
+		// held open; its temp has been read and is not needed again.
+		_ = os.Remove(readPath)
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -611,9 +619,12 @@ func requestOrigin(r *http.Request) string {
 }
 
 // renderMarkdown renders src (the open document at absInput, stat'd as
-// info before reading) into cachePath. The stamp records info, so it is
-// never newer than the bytes rendered.
-func (s *Server) renderMarkdown(ctx context.Context, absInput string, src io.Reader, info os.FileInfo, cachePath string) error {
+// info before reading) into cachePath. The returned path is the complete
+// render: cachePath after a rename, or the temp when that rename cannot
+// replace a file another process holds open. The stamp records info, so
+// it is never newer than the bytes rendered. A temp left in place is
+// not stamped.
+func (s *Server) renderMarkdown(ctx context.Context, absInput string, src io.Reader, info os.FileInfo, cachePath string) (string, error) {
 	s.ConvertCount.Add(1)
 	cOpts := s.convertOptions()
 	// Placeholder base; rewritten per-response in serveMarkdown.
@@ -631,29 +642,41 @@ func (s *Server) renderMarkdown(ctx context.Context, absInput string, src io.Rea
 	} else {
 		var data []byte
 		if data, err = io.ReadAll(src); err != nil {
-			return err
+			return "", err
 		}
 		html, soft, err = convert.Render(ctx, data, cOpts)
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	tmp := cachePath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(html), 0o644); err != nil {
-		return fmt.Errorf("writing cache: %w", err)
+	tmp, err := os.CreateTemp(filepath.Dir(cachePath), filepath.Base(cachePath)+".*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("writing cache: %w", err)
 	}
-	if err := os.Rename(tmp, cachePath); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("finalising cache: %w", err)
+	tmpName := tmp.Name()
+	if _, err := tmp.Write([]byte(html)); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpName)
+		return "", fmt.Errorf("writing cache: %w", err)
 	}
-	if err := writeStamp(cachePath, info); err != nil {
-		return err
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return "", fmt.Errorf("writing cache: %w", err)
+	}
+	served, err := publishCache(tmpName, cachePath)
+	if err != nil {
+		return "", err
+	}
+	if served == cachePath {
+		if err := writeStamp(cachePath, info); err != nil {
+			return "", err
+		}
 	}
 	if len(soft) > 0 {
-		return &convert.SoftError{Messages: soft}
+		return served, &convert.SoftError{Messages: soft}
 	}
-	return nil
+	return served, nil
 }
 
 func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, absPath string) {

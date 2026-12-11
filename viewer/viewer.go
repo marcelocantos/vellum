@@ -41,6 +41,14 @@ const (
 const (
 	CacheMaxBytes int64 = 50 * 1024 * 1024 // 50 MiB
 	CacheMaxAge         = 7 * 24 * time.Hour
+
+	// cacheTempCutoff is the age past which pruneCache deletes a ".tmp".
+	// Younger temps are still being written (Markdown render, fragment
+	// cache, PDF render). An hour is the longest plausible conversion
+	// (WeasyPrint or Prince over a large document, diagrams included),
+	// so a temp older than that is a crashed write. Tests pin the
+	// duration; it is not a viewer setting.
+	cacheTempCutoff = time.Hour
 )
 
 // ViewOptions configures a single View call.
@@ -54,6 +62,11 @@ type ViewOptions struct {
 	// Open, when non-nil, opens the rendered path or view URL. Defaults to
 	// OS open. Tests inject a no-op or recorder.
 	Open func(path string) error
+	// Convert, when non-nil, replaces convert.Convert for a PDF cache
+	// miss (tests). It receives a temp in the cache directory; View
+	// renames that onto the cache file after it returns. CheckDeps is
+	// skipped.
+	Convert func(ctx context.Context, inputPath, outputPath string) error
 	// CacheDir overrides the default cache root (for tests).
 	CacheDir string
 	// MaxBytes overrides CacheMaxBytes (for tests). Zero means default;
@@ -148,8 +161,11 @@ func viewPDF(ctx context.Context, absInput string, info os.FileInfo, opts *ViewO
 			_ = os.Chtimes(cachePath, now(), now())
 		}
 	}
+	opened := cachePath
 	if !hit {
-		if err := renderToCache(ctx, absInput, cachePath, opts); err != nil {
+		var err error
+		opened, err = renderToCache(ctx, absInput, cachePath, opts)
+		if err != nil {
 			var se *convert.SoftError
 			if !errors.As(err, &se) {
 				return "", err
@@ -163,10 +179,10 @@ func viewPDF(ctx context.Context, absInput string, info os.FileInfo, opts *ViewO
 	if openFn == nil {
 		openFn = openPath
 	}
-	if err := openFn(cachePath); err != nil {
-		return cachePath, fmt.Errorf("opening %s: %w", cachePath, err)
+	if err := openFn(opened); err != nil {
+		return opened, fmt.Errorf("opening %s: %w", opened, err)
 	}
-	return cachePath, nil
+	return opened, nil
 }
 
 func effectiveMaxBytes(override int64) int64 {
@@ -193,6 +209,9 @@ type cacheEntry struct {
 // pruneCache removes age-expired entries, then drops oldest-by-mtime until
 // total size is within maxBytes. keepPath is never deleted. maxAge < 0
 // disables age pruning; maxBytes < 0 disables the size cap.
+//
+// A ".tmp" younger than cacheTempCutoff is left alone, including by the
+// size cap: a render may still be writing it. An older ".tmp" is removed.
 func pruneCache(dir, keepPath string, maxBytes int64, maxAge time.Duration, now time.Time) error {
 	entries, err := listCacheEntries(dir)
 	if err != nil {
@@ -200,24 +219,28 @@ func pruneCache(dir, keepPath string, maxBytes int64, maxAge time.Duration, now 
 	}
 	keepBase := filepath.Base(keepPath)
 
-	// Pass 1: drop write temps and age-expired entries.
+	// Pass 1: drop abandoned write temps and age-expired entries.
 	var kept []cacheEntry
 	for _, e := range entries {
 		if e.path == keepPath || filepath.Base(e.path) == keepBase {
 			kept = append(kept, e)
 			continue
 		}
-		if strings.HasSuffix(e.path, ".tmp") || strings.HasSuffix(e.path, ".stamp") {
+		if strings.HasSuffix(e.path, ".stamp") {
 			// Stamps are companions of the rendered file; drop orphans here
 			// and when the HTML/PDF is deleted below.
-			if strings.HasSuffix(e.path, ".stamp") {
-				rendered := strings.TrimSuffix(e.path, ".stamp")
-				if _, err := os.Stat(rendered); err == nil {
-					kept = append(kept, e)
-					continue
-				}
+			rendered := strings.TrimSuffix(e.path, ".stamp")
+			if _, err := os.Stat(rendered); err == nil {
+				kept = append(kept, e)
+				continue
 			}
 			_ = os.Remove(e.path)
+			continue
+		}
+		if strings.HasSuffix(e.path, ".tmp") {
+			if now.Sub(e.modTime) > cacheTempCutoff {
+				_ = os.Remove(e.path)
+			}
 			continue
 		}
 		if maxAge >= 0 && now.Sub(e.modTime) > maxAge {
@@ -282,20 +305,80 @@ func listCacheEntries(dir string) ([]cacheEntry, error) {
 	return out, nil
 }
 
-func renderToCache(ctx context.Context, absInput, cachePath string, opts *ViewOptions) error {
+// publishCache moves a finished temp onto cachePath and returns the path
+// to read. Replacing a file another process holds open fails on Windows,
+// and that holder can be a download or a PDF viewer for as long as the
+// open lasts, so retrying the rename cannot finish this request. The
+// temp, which holds the complete write, is then the path to read.
+// The HTTP callers remove it once they have read or sent it. View
+// leaves it for the PDF viewer it opened, and pruneCache removes it
+// after cacheTempCutoff. The caller stamps
+// cachePath only when this returns cachePath, so a temp left in place
+// does not record the new source against the previous bytes. Any other
+// rename error removes the temp.
+func publishCache(tmpName, cachePath string) (string, error) {
+	if err := os.Rename(tmpName, cachePath); err != nil {
+		if renameDestInUse(err) {
+			return tmpName, nil
+		}
+		_ = os.Remove(tmpName)
+		return "", fmt.Errorf("finalising cache: %w", err)
+	}
+	return cachePath, nil
+}
+
+func renderToCache(ctx context.Context, absInput, cachePath string, opts *ViewOptions) (string, error) {
 	// PDF only — HTML is served by Server (one GET = one convert).
+	// The engine writes a unique temp beside the cache file. Rename
+	// publishes one complete PDF, so a reader of cachePath (an HTTP
+	// download of the same document) never sees a partial render.
 	cOpts := &convert.Options{Style: opts.Style, Backend: opts.Backend}
-	if err := convert.CheckDeps(opts.Backend); err != nil {
-		return err
+	if opts.Convert == nil {
+		if err := convert.CheckDeps(opts.Backend); err != nil {
+			return "", err
+		}
 	}
 	info, err := os.Stat(absInput)
 	if err != nil {
-		return fmt.Errorf("stamp stat source: %w", err)
+		return "", fmt.Errorf("stamp stat source: %w", err)
 	}
-	if err := convert.Convert(ctx, absInput, cachePath, cOpts); err != nil {
-		return err
+	tmp, err := os.CreateTemp(filepath.Dir(cachePath), filepath.Base(cachePath)+".*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("writing cache: %w", err)
 	}
-	return writeStamp(cachePath, info)
+	tmpName := tmp.Name()
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return "", fmt.Errorf("writing cache: %w", err)
+	}
+	var convErr error
+	if opts.Convert != nil {
+		convErr = opts.Convert(ctx, absInput, tmpName)
+	} else {
+		convErr = convert.Convert(ctx, absInput, tmpName, cOpts)
+	}
+	if convErr != nil {
+		var se *convert.SoftError
+		if !errors.As(convErr, &se) {
+			_ = os.Remove(tmpName)
+			return "", convErr
+		}
+	}
+	served, err := publishCache(tmpName, cachePath)
+	if err != nil {
+		return "", err
+	}
+	// A soft error still produced a PDF. Leave the stamp stale so the
+	// next view renders again.
+	if convErr != nil {
+		return served, convErr
+	}
+	if served == cachePath {
+		if err := writeStamp(cachePath, info); err != nil {
+			return "", err
+		}
+	}
+	return served, nil
 }
 
 func cacheName(absPath string, ext string) string {
