@@ -118,11 +118,58 @@ func TestRenderFragments_DedupesAndBatchesMath(t *testing.T) {
 	if r := results[bad.ID]; r.Err == nil || r.HTML != "" {
 		t.Fatalf("bad result: %+v", r)
 	}
-	if _, err := RenderFragments(context.Background(), []Fragment{{ID: "0000000000000000", Kind: "nope"}}); err != nil {
-		t.Fatalf("unknown kind must be a per-fragment error, got %v", err)
+}
+
+// unknownKindIsPerFragmentError is the shipped outcome for a fragment
+// whose kind this package does not render. The call still returns the
+// other fragments. The unknown id is present and carries Err. A nil
+// call error with the id missing is a silent drop. A nil call error
+// with Err unset is a successful render of that kind. A non-nil call
+// error fails the whole batch, including kinds that would have rendered.
+func unknownKindIsPerFragmentError(results map[string]FragmentResult, callErr error, id string) error {
+	if callErr != nil {
+		return fmt.Errorf("unknown kind returned a call error %v; want a per-fragment error", callErr)
 	}
-	if r := results[ok.ID]; r.Err != nil {
-		t.Fatal(r.Err)
+	r, ok := results[id]
+	if !ok {
+		return fmt.Errorf("unknown kind %s was dropped; want a per-fragment error", id)
+	}
+	if r.Err == nil {
+		return fmt.Errorf("unknown kind result = %+v, want a per-fragment error", r)
+	}
+	return nil
+}
+
+func TestRenderFragments_UnknownKindIsPerFragmentError(t *testing.T) {
+	const id = "0000000000000000"
+	// The old check discarded this call's map and failed only when the
+	// call error was non-nil. A drop, and a rendered "nope", both have a
+	// nil call error, so both passed.
+	if err := unknownKindIsPerFragmentError(map[string]FragmentResult{}, nil, id); err == nil {
+		t.Fatal("negative control: a dropped unknown kind still counts as a per-fragment error")
+	}
+	if err := unknownKindIsPerFragmentError(map[string]FragmentResult{id: {HTML: "<p>nope</p>"}}, nil, id); err == nil {
+		t.Fatal("negative control: a rendered unknown kind still counts as a per-fragment error")
+	}
+	if err := unknownKindIsPerFragmentError(nil, errors.New("unknown fragment kind \"nope\""), id); err == nil {
+		t.Fatal("negative control: failing the whole batch still counts as a per-fragment error")
+	}
+
+	prev := renderMermaidFn
+	t.Cleanup(func() { renderMermaidFn = prev })
+	renderMermaidFn = func(context.Context, string, string) (string, error) {
+		return "<svg>ok</svg>", nil
+	}
+	ok := mermaidFragment(mermaidDiagram{source: "graph TD"}, MermaidSVG)
+	results, err := RenderFragments(context.Background(), []Fragment{
+		ok,
+		{ID: id, Kind: "nope"},
+	})
+	if err := unknownKindIsPerFragmentError(results, err, id); err != nil {
+		t.Fatal(err)
+	}
+	if r := results[ok.ID]; r.Err != nil || r.HTML != "<svg>ok</svg>" {
+		t.Fatalf("known fragment was affected by the unknown kind: %+v", r)
 	}
 }
 

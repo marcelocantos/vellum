@@ -42,12 +42,12 @@ items:
   # ============================== CORRECTNESS =============================
   - id: correctness.tests
     dim: correctness
-    desc: cv gate (fmt, vet, VELLUM_REQUIRE_DEPS=1 -race, skip-census, CLI) before every push to master and every release (local, Colossus macOS)
+    desc: cv gate (fmt, vet, VELLUM_REQUIRE_DEPS=1 -race, skip-census, CLI contract, windows) before every push to master and every release (local, Colossus macOS)
     state: enforced
     cadence: continuous
     enforce: blocking
     tier: 1
-    evidence: {file: {path: cvfile, matches: '(?m)^!gate: fmt vet test skip-census cli-contract'}}
+    evidence: {file: {path: cvfile, matches: '(?m)^!gate: fmt vet test skip-census cli-contract windows$'}}
 
   - id: correctness.macos-gate
     dim: correctness
@@ -110,14 +110,16 @@ items:
     dim: correctness
     desc: >-
       Windows port (arm64 + amd64): clipboard, file references, viewer
-      service, zips. Proven by the suite with VELLUM_REQUIRE_DEPS=1 and 0
-      skips on the Parallels Windows 11 arm64 VM (ssh hms-vm); there is no
-      Windows CI, the VM run is the per-release check (see CLAUDE.md)
+      service, zips. Proven by the suite with VELLUM_REQUIRE_DEPS=1 on the
+      Parallels Windows 11 arm64 VM (ssh hms-vm). The allow-list is
+      TestMmdcCommand_ImportsTheConfineHook and the gate fails when that
+      list gains or loses a name. There is no Windows CI; the VM run is
+      the per-release check (see CLAUDE.md)
     state: enforced
     cadence: per-release
     enforce: warning
     tier: 2
-    evidence: {file: {path: clipboard/clipboard_windows.go, matches: 'HTML Format'}}
+    evidence: {file: {path: scripts/windows-gate.sh, matches: '(?m)^allowed_skips=\(\n\tTestMmdcCommand_ImportsTheConfineHook # [^\n]*\n\)$'}}
 
   - id: correctness.fuzzing
     dim: correctness
@@ -126,7 +128,9 @@ items:
     cadence: continuous
     enforce: informational
     tier: 3
-    reason: Package tests and the import corpus cover parsers; no Fuzz targets or make fuzz.
+    reason: >-
+      `FuzzDocument` seeds run under `go test`; the fuzz loop and a
+      `make fuzz` target do not.
     evidence: {absent: {make_target: fuzz}}
 
   # =========================== SECURITY / SUPPLY ==========================
