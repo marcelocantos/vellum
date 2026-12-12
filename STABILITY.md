@@ -334,10 +334,12 @@ dependency set itself is considered stable.
 These are inputs to the agent's `## 1.0 judgment`. They do not authorize the cut.
 
 - **Cross-platform coverage.** **Additive.** Releases ship darwin-arm64 and
-  windows-arm64/amd64; there are no Linux builds. Windows is tested: the full
-  suite runs with `VELLUM_REQUIRE_DEPS=1` on the Windows 11 arm64 VM. The
-  gate allows one named skip, `TestMmdcCommand_ImportsTheConfineHook`, until
-  🎯T69. Paste into Word and Outlook has not been checked yet (🎯T48).
+  windows-arm64/amd64. The full suite runs with `VELLUM_REQUIRE_DEPS=1`
+  on macOS and the Windows 11 arm64 VM. On macOS, the census uses
+  `go test -json` to allow only skips with a recorded pasteboard reason
+  for that package and test. On Windows, the gate requires one named
+  skip, `TestMmdcCommand_ImportsTheConfineHook`, until 🎯T69. Paste into
+  Word and Outlook has not been checked yet (🎯T48).
 - **Runtime dependency installer.** **Additive.** First-time setup of `mmdc` + its
   pinned Chromium is a consistent pain point. A `vellum doctor` or
   equivalent one-shot setup command can land later.

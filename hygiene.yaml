@@ -70,10 +70,9 @@ items:
   - id: correctness.skip-census
     dim: correctness
     desc: >-
-      Skip census under VELLUM_REQUIRE_DEPS=1 compares the number of --- SKIP
-      lines with the number of lines containing pasteboard in the markers
-      and their preceding lines. A match can come from a skip reason, a
-      test name, or another log line in that window.
+      The macOS skip census under VELLUM_REQUIRE_DEPS=1 requires zero skips
+      except those whose test recorded the pasteboard reason attribute.
+      The census matches go test -json events by package and test.
     state: enforced
     cadence: continuous
     enforce: blocking

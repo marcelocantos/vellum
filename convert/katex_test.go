@@ -156,41 +156,78 @@ func TestMathPreprocessor_MixedInlineAndBlock(t *testing.T) {
 	}
 }
 
-func TestMathPreprocessor_ExtractRestoreRoundTrip(t *testing.T) {
-	// Simulate the end-to-end shape without actually calling KaTeX:
-	// after Extract, the caller would hand `processed` to goldmark, then
-	// substitute rendered HTML into each <!--MATH:N--> placeholder. We
-	// mimic that substitution here and assert it ends up where expected.
+// mathRoundTripSrc is the document the old round-trip test extracted
+// and then substituted by hand.
+const mathRoundTripSrc = "Inline $a$ and block:\n\n$$\nb\n$$\n\nTrailing $c$."
+
+// copiedSubstitution is that hand-rolled substitution: Extract, then
+// strings.Replace of a fake span. It never calls Render or ReplaceAll.
+func copiedSubstitution(src string) string {
 	m := newMathPreprocessor()
-	src := "Inline $a$ and block:\n\n$$\nb\n$$\n\nTrailing $c$."
-	processed := m.Extract(src)
-
-	// Fake rendered HTML per expression.
-	fakes := make([]string, len(m.exprs))
-	for i, e := range m.exprs {
-		fakes[i] = fmt.Sprintf("<span class=\"k-%d\">%s</span>", i, e.Expr)
-	}
-
-	// Substitute placeholders (mirrors the real ReplaceAll inner loop).
-	out := processed
+	out := m.Extract(src)
 	for i, p := range m.placeholders {
-		out = strings.Replace(out, p, fakes[i], 1)
+		out = strings.Replace(out, p, fmt.Sprintf("<span class=\"k-%d\">%s</span>", i, m.exprs[i].Expr), 1)
+	}
+	return out
+}
+
+// productMathSubstituted is the shipped substitution. KaTeX markup is
+// present, and neither the extract placeholder nor the deferred stand-in
+// remains. copiedSubstitution removes the placeholder and still fails
+// this check.
+func productMathSubstituted(html string) error {
+	body := html
+	if i := strings.Index(html, "<body"); i >= 0 {
+		body = html[i:]
+	}
+	if strings.Contains(body, "<!--MATH:") {
+		return fmt.Errorf("extract placeholder still in the page")
+	}
+	if strings.Contains(body, "vellum-deferred-math") {
+		return fmt.Errorf("deferred stand-in still in the page")
+	}
+	if n := strings.Count(body, `class="katex"`); n != 3 {
+		return fmt.Errorf("page has %d rendered math expressions, want 3", n)
+	}
+	if !strings.Contains(body, `<span class="katex-display"><span class="katex">`) {
+		return fmt.Errorf("page has no rendered display math")
+	}
+	return nil
+}
+
+// 🎯T95: math placeholder substitution is done by Render, which calls
+// ResolveFragments. The old test performed that substitution itself, so
+// a broken product still passed.
+func TestRender_SubstitutesMathPlaceholders(t *testing.T) {
+	copied := copiedSubstitution(mathRoundTripSrc)
+	if strings.Contains(copied, "<!--MATH:") {
+		t.Fatal("negative control setup: copied substitution left a placeholder, so the old assertion would have failed")
+	}
+	if !strings.Contains(copied, "Inline ") || !strings.Contains(copied, "Trailing ") {
+		t.Fatal("negative control setup: copied substitution lost the prose the old test checked")
+	}
+	if err := productMathSubstituted(copied); err == nil {
+		t.Fatal("negative control: substitution copied into the test still counts as the product's")
 	}
 
-	if strings.Contains(out, "<!--MATH:") {
-		t.Errorf("unreplaced placeholder remains: %q", out)
+	testdeps.Need(t, "node")
+	html, _, err := Render(context.Background(), []byte(mathRoundTripSrc), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Inline ") || !strings.Contains(out, " and block:") {
-		t.Errorf("surrounding text lost: %q", out)
-	}
-	if !strings.Contains(out, "Trailing ") {
-		t.Errorf("trailing text lost: %q", out)
-	}
-	// Each fake must appear exactly once.
-	for _, f := range fakes {
-		if n := strings.Count(out, f); n != 1 {
-			t.Errorf("fake %q count = %d, want 1 in %q", f, n, out)
+	if err := productMathSubstituted(html); err != nil {
+		body := html
+		if i := strings.Index(html, "<body"); i >= 0 {
+			body = html[i:]
 		}
+		t.Fatalf("math substitution: %v\n%s", err, body)
+	}
+	body := html
+	if i := strings.Index(html, "<body"); i >= 0 {
+		body = html[i:]
+	}
+	if !strings.Contains(body, "Inline ") || !strings.Contains(body, "Trailing ") {
+		t.Fatalf("surrounding text lost:\n%s", body)
 	}
 }
 

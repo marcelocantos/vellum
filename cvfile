@@ -55,17 +55,12 @@ $binary: $gosrc go.mod go.sum
 !test: deps-present
     $runner $withcc env VELLUM_REQUIRE_DEPS=1 $go test ./... -count=1 -race
 
-# The census compares the number of --- SKIP lines with the number of
-# lines containing "pasteboard" in the markers and their preceding lines.
-# The lookback can match a skip reason in verbose output. A matching test
-# name or other log line in the same window also counts.
+# Require zero skips except for a headless pasteboard. The pasteboard
+# helper records the reason as a test attribute. The census matches it
+# to a skip event for the same package and test in go test -json output.
 !skip-census:
-    $runner $withcc sh -c 'out=$$(VELLUM_REQUIRE_DEPS=1 $go test ./... -count=1 -race -v 2>&1); \
-        all=$$(echo "$$out" | grep -c -- "--- SKIP" || true); \
-        pb=$$(echo "$$out" | grep -B1 -- "--- SKIP" | grep -c "pasteboard" || true); \
-        echo "skipped=$$all (pasteboard-exempt=$$pb, baseline 0 others)"; \
-        [ "$$all" -eq "$$pb" ] || { echo "ERROR: $$((all - pb)) non-pasteboard skip(s) with VELLUM_REQUIRE_DEPS=1"; \
-            echo "$$out" | grep -B1 -- "--- SKIP" | grep -v pasteboard; exit 1; }'
+    $runner $withcc sh -c 'out=$$(VELLUM_REQUIRE_DEPS=1 $go test ./... -count=1 -race -json) || { printf "%s\n" "$$out" >&2; exit 1; }; \
+        printf "%s\n" "$$out" | $go run ./internal/skipcensus/cmd'
 
 # The suite on the Windows VM, with its own skip census (one allowed skip
 # per open Windows target, locked in both directions). Wakes the VM if

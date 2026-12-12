@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/marcelocantos/vellum/internal/skipcensus"
 )
 
 // macOS pasteboard UTI constants. NSPasteboard exposes these as
@@ -35,9 +37,6 @@ const (
 // behaviour and pass against a real pasteboard, so they are gated
 // rather than deleted; `cv gate` runs them for real on a developer Mac,
 // which is where this darwin-only surface has to work.
-//
-// These skips report why pasteboard is unavailable. The verbose Go output
-// places the one-line reason beside the skip marker for cv's skip census.
 func requirePasteboard(t *testing.T) {
 	t.Helper()
 	lockPasteboard(t)
@@ -48,16 +47,22 @@ func requirePasteboard(t *testing.T) {
 	// "works" from "works this once", so key off the environment
 	// instead, which is deterministic.
 	if os.Getenv("CI") != "" {
-		t.Skip("pasteboard unusable on hosted CI runners (no window server); " +
+		skipPasteboard(t, "unusable on hosted CI runners (no window server); "+
 			"cv gate runs these for real on a developer Mac")
 	}
 	probe := "vellum-pasteboard-probe-" + strconv.Itoa(os.Getpid())
 	if _, err := Write(Payload{HTML: "<p>" + probe + "</p>"}); err != nil {
-		t.Skipf("pasteboard unavailable (headless session): %v", err)
+		skipPasteboard(t, fmt.Sprintf("unavailable (headless session): %v", err))
 	}
 	if !strings.Contains(string(readPasteboardData(utiHTML)), probe) {
-		t.Skip("pasteboard unavailable (headless session): write did not round-trip")
+		skipPasteboard(t, "unavailable (headless session): write did not round-trip")
 	}
+}
+
+func skipPasteboard(t *testing.T, reason string) {
+	t.Helper()
+	t.Attr(skipcensus.ReasonAttribute, "pasteboard")
+	t.Skip("pasteboard " + reason)
 }
 
 // pasteboardLockPath names the lock that serialises every process

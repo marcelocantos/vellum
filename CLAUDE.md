@@ -61,11 +61,11 @@ inside its private home, so any advertisement stays inside that run.
 ## Gate
 
 `cv gate` is the definition of green — gofmt, vet, the suite with
-`VELLUM_REQUIRE_DEPS=1`, a skip census, and the CLI contract. The
-census compares the number of `--- SKIP` lines with the number of lines
-containing `pasteboard` in the markers and their preceding lines. A
-reason printed immediately before the marker can match, as can a test
-name or another log line containing `pasteboard` in that window.
+`VELLUM_REQUIRE_DEPS=1`, a skip census, and the CLI contract. The macOS
+census uses `go test -json` events for the entire suite. A skip is
+allowed when the pasteboard helper recorded the `vellum-skip-reason`
+attribute with value `pasteboard` for that package and test. All other
+test skips fail the census.
 The gate runs locally on Colossus (macOS); there is no
 GitHub Actions. `cv gate` is the only oracle, so there is no remote
 build to reproduce: a red gate is the failure, one command away.
@@ -75,10 +75,10 @@ Platforms: macOS (darwin-arm64, the gate host) and Windows (arm64 and
 amd64). Windows is proven on the Parallels "Windows 11" arm64 VM on
 Colossus (`ssh hms-vm`) by the gate itself: `cv windows`
 (`scripts/windows-gate.sh`) copies the working tree there, runs
-`VELLUM_REQUIRE_DEPS=1 go test ./... -count=1` (no `-race`: windows/arm64
-has no race detector) and allows only the skips listed in the script,
-each tied to an open Windows target. It wakes a stopped or suspended
-VM and fails when it cannot reach it. Do not copy a tree to the VM by
+`VELLUM_REQUIRE_DEPS=1 go test ./... -count=1 -v`. The Windows census
+requires exactly the named skips listed in the script, each tied to an
+open Windows target. Windows arm64 has no race detector. The script wakes
+a stopped or suspended VM and fails when it cannot reach it. Do not copy a tree to the VM by
 hand with macOS `tar`: without `COPYFILE_DISABLE=1` it adds AppleDouble
 `._` files, which break `FuzzDocument`. The Windows
 toolchain is Go, pandoc and node (winget), WeasyPrint (pip) with Pango
