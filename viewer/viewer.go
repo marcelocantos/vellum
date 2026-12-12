@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/marcelocantos/vellum/convert"
@@ -153,14 +154,9 @@ func viewPDF(ctx context.Context, absInput string, info os.FileInfo, opts *ViewO
 	}
 	maxAge := effectiveMaxAge(opts.MaxAge)
 
-	hit := false
-	if st, err := os.Stat(cachePath); err == nil && !st.IsDir() {
-		ageOK := maxAge < 0 || now().Sub(st.ModTime()) <= maxAge
-		if ageOK && stampMatches(cachePath, info) {
-			hit = true
-			_ = os.Chtimes(cachePath, now(), now())
-		}
-	}
+	unlock := lockPDFCache(cachePath)
+	hit := freshPDFCache(cachePath, info, now, maxAge)
+	unlock()
 	opened := cachePath
 	if !hit {
 		var err error
@@ -183,6 +179,16 @@ func viewPDF(ctx context.Context, absInput string, info os.FileInfo, opts *ViewO
 		return opened, fmt.Errorf("opening %s: %w", opened, err)
 	}
 	return opened, nil
+}
+
+// freshPDFCache checks and touches an entry while its publish lock is held.
+func freshPDFCache(path string, info os.FileInfo, now func() time.Time, maxAge time.Duration) bool {
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() || (maxAge >= 0 && now().Sub(st.ModTime()) > maxAge) || !stampMatches(path, info) {
+		return false
+	}
+	_ = os.Chtimes(path, now(), now())
+	return true
 }
 
 func effectiveMaxBytes(override int64) int64 {
@@ -305,6 +311,41 @@ func listCacheEntries(dir string) ([]cacheEntry, error) {
 	return out, nil
 }
 
+type pdfCacheLock struct {
+	mu   sync.Mutex
+	refs int // holders and waiters, guarded by pdfCacheLocks.Mutex
+}
+
+var pdfCacheLocks = struct {
+	sync.Mutex
+	byPath map[string]*pdfCacheLock
+}{byPath: make(map[string]*pdfCacheLock)}
+
+// lockPDFCache keeps a cached PDF's rename, stamp and open from racing
+// another request for the same path. The registry mutex is released before
+// taking the path lock, so another document can publish independently.
+func lockPDFCache(path string) func() {
+	pdfCacheLocks.Lock()
+	entry := pdfCacheLocks.byPath[path]
+	if entry == nil {
+		entry = &pdfCacheLock{}
+		pdfCacheLocks.byPath[path] = entry
+	}
+	entry.refs++
+	pdfCacheLocks.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		pdfCacheLocks.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(pdfCacheLocks.byPath, path)
+		}
+		pdfCacheLocks.Unlock()
+	}
+}
+
 // publishCache moves a finished temp onto cachePath and returns the path
 // to read. Replacing a file another process holds open fails on Windows,
 // and that holder can be a download or a PDF viewer for as long as the
@@ -364,6 +405,8 @@ func renderToCache(ctx context.Context, absInput, cachePath string, opts *ViewOp
 			return "", convErr
 		}
 	}
+	unlock := lockPDFCache(cachePath)
+	defer unlock()
 	served, err := publishCache(tmpName, cachePath)
 	if err != nil {
 		return "", err

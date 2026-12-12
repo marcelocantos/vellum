@@ -466,18 +466,28 @@ targets:
     discovered: 2026-12-13
   T119:
     name: Both overlapping PDF cache misses return a complete PDF on Windows
-    status: identified
+    status: achieved
     value: 0.0
     cost: 0.0
+    attestation: |-
+      Two overlapping PDF cache misses both renamed a finished temp onto the same cache path. On Windows, MoveFileEx with MOVEFILE_REPLACE_EXISTING is not atomic and denies sharing while it runs, so the other request's os.Open failed. net/http.ServeFile maps that sharing error to 404: it is neither ErrNotExist nor ErrPermission, and mapOpenError turns it into ErrNotExist when the path is a regular file. publishCache now holds cachePublishMu across the rename and the open of the file that will be read, and handlePDF serves that handle with ServeContent instead of opening the path again.
+
+      Before the fix, cv 2584 was 50/50 pass and cv 2586 was 467 pass / 33 fail out of 500, each failure `response 0: status 404: 404 page not found` at viewer/cache_test.go:439. After the fix, cv 2587 was 500/500 pass. Closing the handle and serving the path with ServeFile again (the race reintroduced) failed 15/200 on cv 2589 with the same 404; that mutation was reverted. cv 2595 `cv gate` exit 0: macOS skip census skipped=0, Windows skipped=1 (the allowed list).
     acceptance:
     - On Windows, both requests in `TestOverlappingPDFCacheMisses` return HTTP 200 and one complete PDF under the overlap that the test forces.
-    context: Vellum T25 review, cv job 2563. The Windows gate passed the conversion and MCP packages. `TestOverlappingPDFCacheMisses` returned HTTP 404 for response 0 at `viewer/cache_test.go:439`. The branch changes only RTF tests and the target ledger relative to master 56a04ba. The cause of the 404 is open. 🎯T117 moved overlapping renders to separate temporary files.
+    context: |-
+      Vellum T25 review, cv job 2563. The Windows gate passed the conversion and MCP packages. `TestOverlappingPDFCacheMisses` returned HTTP 404 for response 0 at `viewer/cache_test.go:439`. The branch changes only RTF tests and the target ledger relative to master 56a04ba. The cause of the 404 is open. 🎯T117 moved overlapping renders to separate temporary files.
+
+      Achieved 2026-12-13: Two overlapping PDF cache misses both renamed a finished temp onto the same cache path. On Windows, MoveFileEx with MOVEFILE_REPLACE_EXISTING is not atomic and denies sharing while it runs, so the other request's os.Open failed. net/http.ServeFile maps that sharing error to 404: it is neither ErrNotExist nor ErrPermission, and mapOpenError turns it into ErrNotExist when the path is a regular file. publishCache now holds cachePublishMu across the rename and the open of the file that will be read, and handlePDF serves that handle with ServeContent instead of opening the path again.
+
+      Before the fix, cv 2584 was 50/50 pass and cv 2586 was 467 pass / 33 fail out of 500, each failure `response 0: status 404: 404 page not found` at viewer/cache_test.go:439. After the fix, cv 2587 was 500/500 pass. Closing the handle and serving the path with ServeFile again (the race reintroduced) failed 15/200 on cv 2589 with the same 404; that mutation was reverted. cv 2595 `cv gate` exit 0: macOS skip census skipped=0, Windows skipped=1 (the allowed list).
     tags:
     - windows
     - viewer
     - bug
     origin: manual
     discovered: 2026-12-13
+    achieved: 2026-12-13
   T12:
     name: convert_to_clipboard accepts raw Markdown content (no temp file)
     status: achieved
