@@ -62,6 +62,10 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	// Child mode: write, report, exit. Never runs the test suite.
+	if pasteboardNameOverride() == "" {
+		os.Stderr.WriteString("WRITE-ERR: missing private pasteboard name\n")
+		os.Exit(1)
+	}
 	html := "<html><head><style>body{color:red}</style></head><body><p>Hello <b>" +
 		sandboxChildMarker + "</b>.</p></body></html>"
 	rep, err := Write(Payload{HTML: html})
@@ -89,7 +93,6 @@ func writeWithMachServicesDenied(t *testing.T, name string, services []string) s
 		t.Fatalf("sandbox-exec not found on PATH: %v; it ships with macOS, "+
 			"and without it the 🎯T23 mechanism cannot be reproduced", err)
 	}
-
 	var b strings.Builder
 	b.WriteString("(version 1)\n(allow default)\n(deny mach-lookup\n")
 	for _, s := range services {

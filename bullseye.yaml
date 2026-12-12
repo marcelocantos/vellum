@@ -1901,19 +1901,28 @@ targets:
     achieved: 2026-11-15
   T61:
     name: TestWriteKeepsAppKitRouteWithWindowServerDenied passes on every `cv gate` run
-    status: identified
+    status: achieved
     value: 0.0
     cost: 0.0
+    attestation: Each macOS clipboard test that writes data uses its own named pasteboard, including the availability probe and the sandbox child. Production continues to select the general pasteboard. In cv 2574 the repaired test passed 20 of 20 runs while a separate process replaced a decoy pasteboard between the child's successful write and the parent's read. Sharing the decoy reproduced the missing RTF. Forcing AppKit conversion to fail produced a successful Pandoc write and failed the AppKit route assertion. The login pasteboard change count stayed unchanged.
     acceptance:
     - The test passes in 20 consecutive full `cv gate` runs on Colossus, or its failure mode is understood and made deterministic (e.g. isolated from concurrent pasteboard writers)
     - A genuine regression in the AppKit write route still fails it
-    context: '2026-11-15: failed once in a full `cv gate` (`clipboard_sandbox_darwin_test.go:216: RTF rep missing the {\rtf signature; got ""`, preceded by `sandbox_extension_consume failed: 1 (Operation not permitted)`). It passed 3/3 alone and in the next full gate, with no change to `clipboard/`. Suspect another process writing the shared pasteboard during the run.'
+    context: |-
+      2026-11-15: `cv gate` once failed with `RTF rep missing the {\rtf signature`, preceded by `sandbox_extension_consume failed: 1 (Operation not permitted)`. It passed 3/3 alone and in the next gate without a clipboard code change. The parent read the general pasteboard after the sandbox child exited, leaving a gap for another writer to replace its representations.
+
+      2026-12-13: The maker reproduced the missing RTF in 2 of 20 attempts with a competing writer (cv 2542). Private route-test boards passed 20 of 20 (cv 2566), and the maker's gate passed (cv 2571). The review found that the initial fix still overwrote the login clipboard through the availability probe and an explicit clear after the child returned.
+
+      Reverted 2026-12-13: The review found that the existing attestation described an explicit overwrite of the login clipboard, which the repair removes.
+
+      Achieved 2026-12-13: Each macOS clipboard test that writes data uses its own named pasteboard, including the availability probe and the sandbox child. Production continues to select the general pasteboard. In cv 2574 the repaired test passed 20 of 20 runs while a separate process replaced a decoy pasteboard between the child's successful write and the parent's read. Sharing the decoy reproduced the missing RTF. Forcing AppKit conversion to fail produced a successful Pandoc write and failed the AppKit route assertion. The login pasteboard change count stayed unchanged.
     tags:
     - flaky
     - clipboard
     - gate
     origin: manual
     discovered: 2026-11-15
+    achieved: 2026-12-13
   T62:
     name: 'Nothing a viewed document carries runs in the viewer: its HTML is cut to an allow-list and a nonce CSP admits only the viewer''s own scripts'
     status: identified

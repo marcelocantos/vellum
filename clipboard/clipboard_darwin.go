@@ -28,13 +28,24 @@ typedef struct {
     char *err;
 } vellum_rich_text;
 
-// vellum_read_pasteboard_data reads the raw bytes for the named UTI from
-// the general pasteboard. The caller must free the returned buffer with
-// free(). On miss, returns NULL with *outLen=0. Used only by tests.
-static const void *vellum_read_pasteboard_data(const char *uti, int *outLen) {
+// vellum_pasteboard selects the general pasteboard, or a named one when
+// board is a non-empty name. The sandbox route tests pass a private name
+// so a writer on the login session's general pasteboard cannot clear the
+// bytes they just committed (🎯T61).
+static NSPasteboard *vellum_pasteboard(const char *board) {
+    if (board != NULL && board[0] != '\0') {
+        return [NSPasteboard pasteboardWithName:[NSString stringWithUTF8String:board]];
+    }
+    return [NSPasteboard generalPasteboard];
+}
+
+// vellum_read_pasteboard_data reads the raw bytes for the named UTI.
+// The caller must free the returned buffer with free(). On miss, returns
+// NULL with *outLen=0.
+static const void *vellum_read_pasteboard_data(const char *board, const char *uti, int *outLen) {
     @autoreleasepool {
         NSString *type = [NSString stringWithUTF8String:uti];
-        NSData *data = [[NSPasteboard generalPasteboard] dataForType:type];
+        NSData *data = [vellum_pasteboard(board) dataForType:type];
         if (!data) { *outLen = 0; return NULL; }
         int n = (int)[data length];
         void *buf = malloc(n);
@@ -126,6 +137,7 @@ static vellum_rich_text vellum_html_to_rich_text(const void *htmlBytes, int html
 // accept a fragment. Returns the new changeCount, or a negative code:
 //   -1  setData failed for one of the representations
 static long vellum_write_pasteboard(
+    const char *board,
     const void *rtfBytes, int rtfLen,
     const void *clipHTMLBytes, int clipHTMLLen,
     const void *plainBytes, int plainLen) {
@@ -134,7 +146,7 @@ static long vellum_write_pasteboard(
         NSData *clipHTMLData = [NSData dataWithBytes:clipHTMLBytes length:clipHTMLLen];
         NSData *plainData    = [NSData dataWithBytes:plainBytes    length:plainLen];
 
-        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        NSPasteboard *pb = vellum_pasteboard(board);
         NSArray *types = @[
             NSPasteboardTypeRTF,
             NSPasteboardTypeHTML,
@@ -162,7 +174,7 @@ static long vellum_write_pasteboard(
 // Returns the new pasteboard changeCount on success, or a negative code:
 //   -1  no paths / invalid
 //   -2  setPropertyList failed
-static long vellum_set_file_refs(const char **paths, int n) {
+static long vellum_set_file_refs(const char *board, const char **paths, int n) {
     @autoreleasepool {
         if (n <= 0 || paths == NULL) { return -1; }
 
@@ -175,7 +187,7 @@ static long vellum_set_file_refs(const char **paths, int n) {
         }
         if (filenames.count == 0) { return -1; }
 
-        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        NSPasteboard *pb = vellum_pasteboard(board);
         // String type name: the NSFilenamesPboardType symbol is deprecated
         // but the pasteboard type string remains what Finder and most apps
         // read for file-copy. declareTypes copies data into pboardd.
@@ -192,11 +204,11 @@ static long vellum_set_file_refs(const char **paths, int n) {
 // array of absolute paths (caller frees each string and the array with
 // free()). *outCount is set to the length. Returns 0 on success (including
 // empty), -1 on allocation failure.
-static int vellum_read_file_refs(char ***outPaths, int *outCount) {
+static int vellum_read_file_refs(const char *board, char ***outPaths, int *outCount) {
     @autoreleasepool {
         *outPaths = NULL;
         *outCount = 0;
-        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        NSPasteboard *pb = vellum_pasteboard(board);
 
         NSArray<Class> *classes = @[[NSURL class]];
         NSDictionary *options = @{ NSPasteboardURLReadingFileURLsOnlyKey: @YES };
@@ -251,6 +263,32 @@ static int vellum_read_file_refs(char ***outPaths, int *outCount) {
         return 0;
     }
 }
+
+// vellum_release_pasteboard drops a named pasteboard created for a test.
+// The general pasteboard (an empty name) is left alone.
+static void vellum_release_pasteboard(const char *board) {
+    if (board == NULL || board[0] == '\0') {
+        return;
+    }
+    @autoreleasepool {
+        [vellum_pasteboard(board) releaseGlobally];
+    }
+}
+
+// Check that a test's private board can round-trip plain text independently
+// of the HTML conversion and rich-text write paths under test.
+static int vellum_probe_pasteboard(const char *board) {
+    if (board == NULL || board[0] == '\0') {
+        return 0;
+    }
+    @autoreleasepool {
+        NSPasteboard *pb = vellum_pasteboard(board);
+        NSString *probe = @"vellum-pasteboard-probe";
+        [pb clearContents];
+        return [pb setString:probe forType:NSPasteboardTypeString] &&
+            [probe isEqualToString:[pb stringForType:NSPasteboardTypeString]];
+    }
+}
 */
 import "C"
 
@@ -262,6 +300,26 @@ import (
 
 	"github.com/marcelocantos/vellum/internal/pandoc"
 )
+
+// pasteboardNameOverride, when set, names a pasteboard other than the
+// general one. Test binaries install it; the production binary leaves it
+// nil, so an environment variable cannot redirect a real write. The
+// function is read at each call so a test can select a private board
+// after the process has started.
+var pasteboardNameOverride func() string
+
+// cPasteboardName returns a C string for the test override, or nil for
+// the general pasteboard. The caller frees a non-nil result.
+func cPasteboardName() *C.char {
+	if pasteboardNameOverride == nil {
+		return nil
+	}
+	name := pasteboardNameOverride()
+	if name == "" {
+		return nil
+	}
+	return C.CString(name)
+}
 
 func writePayload(p Payload) (WriteReport, error) {
 	report := WriteReport{Route: RouteAppKit}
@@ -281,7 +339,12 @@ func writePayload(p Payload) (WriteReport, error) {
 	if len(clipHTML) == 0 {
 		clipHTML = []byte(p.HTML)
 	}
+	cBoard := cPasteboardName()
+	if cBoard != nil {
+		defer C.free(unsafe.Pointer(cBoard))
+	}
 	code := C.vellum_write_pasteboard(
+		cBoard,
 		unsafe.Pointer(&rtf[0]), C.int(len(rtf)),
 		unsafe.Pointer(&clipHTML[0]), C.int(len(clipHTML)),
 		unsafe.Pointer(&plain[0]), C.int(len(plain)),
@@ -315,13 +378,18 @@ func appKitRichText(html string) (rtf, plain []byte, err error) {
 	return C.GoBytes(r.rtf, r.rtfLen), C.GoBytes(r.plain, r.plainLen), nil
 }
 
-// readPasteboardData returns the raw bytes for the given UTI on the
-// general pasteboard, or nil if the type is not present.
+// readPasteboardData returns the raw bytes for the given UTI, or nil if
+// the type is not present. Tests that set pasteboardNameOverride read a
+// private board; everyone else reads the general pasteboard.
 func readPasteboardData(uti string) []byte {
 	cUTI := C.CString(uti)
 	defer C.free(unsafe.Pointer(cUTI))
+	cBoard := cPasteboardName()
+	if cBoard != nil {
+		defer C.free(unsafe.Pointer(cBoard))
+	}
 	var n C.int
-	ptr := C.vellum_read_pasteboard_data(cUTI, &n)
+	ptr := C.vellum_read_pasteboard_data(cBoard, cUTI, &n)
 	if ptr == nil || n == 0 {
 		return nil
 	}
@@ -371,7 +439,11 @@ func writeFileRefs(paths []string) error {
 	if len(cPaths) > 0 {
 		ptr = (**C.char)(unsafe.Pointer(&cPaths[0]))
 	}
-	code := C.vellum_set_file_refs(ptr, C.int(len(cPaths)))
+	cBoard := cPasteboardName()
+	if cBoard != nil {
+		defer C.free(unsafe.Pointer(cBoard))
+	}
+	code := C.vellum_set_file_refs(cBoard, ptr, C.int(len(cPaths)))
 	switch {
 	case code > 0:
 		return nil
@@ -387,7 +459,11 @@ func writeFileRefs(paths []string) error {
 func readFileRefs() ([]string, error) {
 	var outPaths **C.char
 	var outCount C.int
-	if rc := C.vellum_read_file_refs(&outPaths, &outCount); rc != 0 {
+	cBoard := cPasteboardName()
+	if cBoard != nil {
+		defer C.free(unsafe.Pointer(cBoard))
+	}
+	if rc := C.vellum_read_file_refs(cBoard, &outPaths, &outCount); rc != 0 {
 		return nil, fmt.Errorf("clipboard: reading file references failed")
 	}
 	if outCount == 0 || outPaths == nil {
@@ -422,4 +498,21 @@ func readFileRefs() ([]string, error) {
 		paths = append(paths, abs)
 	}
 	return paths, nil
+}
+
+// releaseNamedPasteboard drops a private pasteboard. Tests call it from
+// Cleanup. The general pasteboard cannot be named here.
+func releaseNamedPasteboard(name string) {
+	if name == "" {
+		return
+	}
+	cname := C.CString(name)
+	defer C.free(unsafe.Pointer(cname))
+	C.vellum_release_pasteboard(cname)
+}
+
+func probeNamedPasteboard() bool {
+	cBoard := cPasteboardName()
+	defer C.free(unsafe.Pointer(cBoard))
+	return C.vellum_probe_pasteboard(cBoard) != 0
 }
