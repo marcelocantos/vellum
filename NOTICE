@@ -76,6 +76,13 @@ dependencies.
 - **KaTeX** stylesheet and fonts — https://katex.org/ (MIT; `embed/katex/`,
   license text at `embed/katex/LICENSE`). Embedded so math documents render
   without a network fetch; the version is in `embed/katex/VERSION`.
+- **@atlaskit/adf-schema** 57.7.85 JSON schema (`adf/schema/full.json`,
+  Apache-2.0, Copyright 2019 Atlassian Pty Ltd) —
+  https://cdn.jsdelivr.net/npm/@atlaskit/adf-schema@57.7.85/dist/json-schema/v1/full.json.
+  The upstream notice is in `adf/schema/LICENSE` and the full Apache 2.0
+  license text is in the repository's `LICENSE`.
+  Vendored for offline validation of converter output. Not linked into the
+  vellum binary. Provenance is `adf/schema/SOURCE`.
 
 ## Runtime dependencies (not linked)
 

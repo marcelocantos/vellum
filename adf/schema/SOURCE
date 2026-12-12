@@ -1,0 +1,9 @@
+package: @atlaskit/adf-schema
+version: 57.7.85
+file: dist/json-schema/v1/full.json
+source: https://cdn.jsdelivr.net/npm/@atlaskit/adf-schema@57.7.85/dist/json-schema/v1/full.json
+license: Apache-2.0
+license-url: https://cdn.jsdelivr.net/npm/@atlaskit/adf-schema@57.7.85/LICENSE
+license-file: LICENSE
+retrieved: 2026-12-13
+sha256: 5128562b75278c8a83e7e3619a570205bc80d59696985ec31a7a7883cff66fbe

@@ -25,6 +25,24 @@
 //     only for T26); content may appear as ordinary blocks if goldmark
 //     flattens them.
 //
+// # Nesting
+//
+// Confluence rejects a paragraph inside a task item, and the published ADF
+// schema agrees: taskItem content is inline. Convert flattens a task item
+// as follows. Consecutive paragraphs at the start of an item become one
+// inline sequence separated by a hardBreak. A nested task list stays inside
+// the parent task list until a lifted block interrupts it. Other blocks,
+// including any paragraphs after that interruption, follow in source order.
+// An image splits its paragraph or heading into sibling blocks. A block
+// that the schema disallows inside a quote splits the quote at that point.
+// In an ordinary list item, the first disallowed block and the rest of that
+// item follow the list in order. The next item resumes the list with its
+// original number. Each source item gets one marker.
+//
+// Inline code keeps its text and any link. The ADF schema excludes strong,
+// emphasis and strikethrough on the same text node as a code mark, so the
+// converter omits those styles on the code span.
+//
 // Callers that need equation macros or HTML passthrough should extend
 // ConvertArgs and the walker deliberately rather than relying on silent
 // defaults.

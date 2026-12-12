@@ -68,6 +68,12 @@ func ConvertJSON(markdown string, args *ConvertArgs) ([]byte, error) {
 type converter struct {
 	source []byte
 	args   *ConvertArgs
+	idSeq  int
+}
+
+func (c *converter) nextID(prefix string) string {
+	c.idSeq++
+	return fmt.Sprintf("%s-%d", prefix, c.idSeq)
 }
 
 func (c *converter) blocks(n ast.Node) ([]Node, error) {
@@ -89,21 +95,18 @@ func (c *converter) block(n ast.Node) ([]Node, error) {
 		if err != nil {
 			return nil, err
 		}
-		return []Node{{
-			Type:    "heading",
-			Attrs:   map[string]any{"level": n.Level},
-			Content: inlines,
-		}}, nil
+		heading := Node{Type: "heading", Attrs: map[string]any{"level": n.Level}}
+		if len(inlines) == 0 {
+			return []Node{heading}, nil
+		}
+		return packInlineBlocks(inlines, heading), nil
 
-	case *ast.Paragraph:
+	case *ast.Paragraph, *ast.TextBlock:
 		inlines, err := c.inlines(n)
 		if err != nil {
 			return nil, err
 		}
-		if len(inlines) == 0 {
-			return nil, nil
-		}
-		return []Node{{Type: "paragraph", Content: inlines}}, nil
+		return packInlineBlocks(inlines, Node{Type: "paragraph"}), nil
 
 	case *ast.List:
 		return c.list(n)
@@ -124,7 +127,22 @@ func (c *converter) block(n ast.Node) ([]Node, error) {
 		if err != nil {
 			return nil, err
 		}
-		return []Node{{Type: "blockquote", Content: inner}}, nil
+		var out []Node
+		start := 0
+		for i, child := range inner {
+			if blockquoteAllowed[child.Type] {
+				continue
+			}
+			if start < i {
+				out = append(out, Node{Type: "blockquote", Content: inner[start:i]})
+			}
+			out = append(out, child)
+			start = i + 1
+		}
+		if start < len(inner) {
+			out = append(out, Node{Type: "blockquote", Content: inner[start:]})
+		}
+		return out, nil
 
 	case *ast.ThematicBreak:
 		return []Node{{Type: "rule"}}, nil
@@ -136,17 +154,6 @@ func (c *converter) block(n ast.Node) ([]Node, error) {
 		// Residue: do not invent storage macros from raw HTML.
 		return nil, nil
 
-	case *ast.TextBlock:
-		// List item text blocks — treat as paragraph content.
-		inlines, err := c.inlines(n)
-		if err != nil {
-			return nil, err
-		}
-		if len(inlines) == 0 {
-			return nil, nil
-		}
-		return []Node{{Type: "paragraph", Content: inlines}}, nil
-
 	default:
 		// Unknown block: try children as blocks (e.g. document wrappers).
 		if n.Kind() == ast.KindDocument {
@@ -157,69 +164,133 @@ func (c *converter) block(n ast.Node) ([]Node, error) {
 }
 
 func (c *converter) list(n *ast.List) ([]Node, error) {
-	isTask := false
+	if listIsTask(n) {
+		return c.taskList(n)
+	}
+	return c.itemList(n)
+}
+
+func listIsTask(n *ast.List) bool {
 	for item := n.FirstChild(); item != nil; item = item.NextSibling() {
-		if _, checked, ok := taskCheckBox(item); ok {
-			_ = checked
-			isTask = true
-			break
+		if _, _, ok := taskCheckBox(item); ok {
+			return true
 		}
 	}
+	return false
+}
 
+// taskList emits taskItem nodes whose content is inline only.
+// The flattening rule is the Nesting section of the package doc.
+func (c *converter) taskList(n *ast.List) ([]Node, error) {
+	var out []Node
 	var items []Node
+	flush := func() {
+		if len(items) == 0 {
+			return
+		}
+		out = append(out, Node{
+			Type:    "taskList",
+			Attrs:   map[string]any{"localId": c.nextID("tasklist")},
+			Content: items,
+		})
+		items = nil
+	}
 	for item := n.FirstChild(); item != nil; item = item.NextSibling() {
 		li, ok := item.(*ast.ListItem)
 		if !ok {
 			continue
 		}
-		checked, hasTask := false, false
-		if _, ckd, ok := taskCheckBox(li); ok {
-			hasTask, checked = true, ckd
-			isTask = true
+		state := "TODO"
+		if _, checked, ok := taskCheckBox(li); ok && checked {
+			state = "DONE"
 		}
 		body, err := c.blocks(li)
 		if err != nil {
 			return nil, err
 		}
-		// Drop empty leading paragraphs that only held the checkbox.
-		body = stripEmptyParagraphs(body)
-		if len(body) == 0 {
-			body = []Node{{Type: "paragraph", Content: []Node{}}}
-		}
-		if isTask || hasTask {
-			state := "TODO"
-			if checked {
-				state = "DONE"
+		var inlines []Node
+		firstBlock := 0
+		for firstBlock < len(body) && body[firstBlock].Type == "paragraph" {
+			if len(inlines) > 0 && inlines[len(inlines)-1].Type != "hardBreak" {
+				inlines = append(inlines, Node{Type: "hardBreak"})
 			}
-			items = append(items, Node{
-				Type:    "taskItem",
-				Attrs:   map[string]any{"state": state, "localId": fmt.Sprintf("task-%d", len(items)+1)},
-				Content: body,
-			})
-		} else {
-			items = append(items, Node{Type: "listItem", Content: body})
+			inlines = append(inlines, body[firstBlock].Content...)
+			firstBlock++
+		}
+		items = append(items, Node{
+			Type: "taskItem",
+			Attrs: map[string]any{
+				"state":   state,
+				"localId": c.nextID("task"),
+			},
+			Content: inlines,
+		})
+		// A nested task list belongs to the current list run. Other
+		// blocks end the run, including paragraphs after an interruption.
+		for _, child := range body[firstBlock:] {
+			if child.Type == "taskList" {
+				items = append(items, child)
+				continue
+			}
+			flush()
+			out = append(out, child)
 		}
 	}
+	flush()
+	return out, nil
+}
 
-	if isTask {
-		return []Node{{
-			Type:    "taskList",
-			Attrs:   map[string]any{"localId": "tasklist-1"},
-			Content: items,
-		}}, nil
+func (c *converter) itemList(n *ast.List) ([]Node, error) {
+	ordered := n.IsOrdered()
+	order := n.Start
+	if order <= 0 {
+		order = 1
 	}
-	if n.IsOrdered() {
-		order := n.Start
-		if order <= 0 {
-			order = 1
+	var out []Node
+	var items []Node
+	flush := func() {
+		if len(items) == 0 {
+			return
 		}
-		return []Node{{
-			Type:    "orderedList",
-			Attrs:   map[string]any{"order": order},
-			Content: items,
-		}}, nil
+		if ordered {
+			out = append(out, Node{
+				Type:    "orderedList",
+				Attrs:   map[string]any{"order": order},
+				Content: items,
+			})
+			order += len(items)
+		} else {
+			out = append(out, Node{Type: "bulletList", Content: items})
+		}
+		items = nil
 	}
-	return []Node{{Type: "bulletList", Content: items}}, nil
+	for item := n.FirstChild(); item != nil; item = item.NextSibling() {
+		li, ok := item.(*ast.ListItem)
+		if !ok {
+			continue
+		}
+		body, err := c.blocks(li)
+		if err != nil {
+			return nil, err
+		}
+		// Close the item at the first block it cannot contain. The rest
+		// of this item follows in order, without repeating its marker.
+		firstLift := 0
+		for firstLift < len(body) && listItemAllowed[body[firstLift].Type] {
+			firstLift++
+		}
+		keep := body[:firstLift]
+		if len(keep) == 0 {
+			keep = []Node{{Type: "paragraph"}}
+		}
+		items = append(items, Node{Type: "listItem", Content: keep})
+		if firstLift < len(body) {
+			flush()
+			out = append(out, body[firstLift:]...)
+		}
+	}
+	flush()
+	return out, nil
 }
 
 func (c *converter) fencedCode(n *ast.FencedCodeBlock) ([]Node, error) {
@@ -257,27 +328,20 @@ func (c *converter) mermaidExtension(source string) Node {
 				},
 			},
 		},
-		Content: []Node{
-			{
-				Type: "codeBlock",
-				Attrs: map[string]any{
-					// Language is not "mermaid" on a top-level fence substitute;
-					// this is body of the extension only.
-					"language": "text",
-				},
-				Content: []Node{{Type: "text", Text: source}},
-			},
-		},
+		// Language is not "mermaid" on a top-level fence substitute;
+		// this is the body of the extension only.
+		Content: []Node{codeBlockNode("text", source)},
 	}
 }
 
 func codeBlockNode(lang, src string) Node {
-	n := Node{
-		Type:    "codeBlock",
-		Content: []Node{{Type: "text", Text: src}},
-	}
+	n := Node{Type: "codeBlock"}
 	if lang != "" {
 		n.Attrs = map[string]any{"language": lang}
+	}
+	// An empty text node fails the schema (minLength 1). Omit it.
+	if src != "" {
+		n.Content = []Node{{Type: "text", Text: src}}
 	}
 	return n
 }
@@ -314,18 +378,13 @@ func (c *converter) tableCells(row ast.Node, header bool) ([]Node, error) {
 		if !ok {
 			continue
 		}
-		// Table cells hold block content in goldmark (often paragraphs).
-		inner, err := c.blocks(tc)
+		inlines, err := c.inlines(tc)
 		if err != nil {
 			return nil, err
 		}
+		inner := packInlineBlocks(inlines, Node{Type: "paragraph"})
 		if len(inner) == 0 {
-			// Fallback: treat as inlines in a paragraph.
-			inlines, err := c.inlines(tc)
-			if err != nil {
-				return nil, err
-			}
-			inner = []Node{{Type: "paragraph", Content: inlines}}
+			inner = []Node{{Type: "paragraph"}}
 		}
 		typ := "tableCell"
 		if header {
@@ -336,41 +395,27 @@ func (c *converter) tableCells(row ast.Node, header bool) ([]Node, error) {
 	return cells, nil
 }
 
-// taskCheckBox reports whether a list item begins with a GFM task checkbox.
+// taskCheckBox reports whether a list item itself begins with a GFM task
+// checkbox. A checkbox inside a nested list belongs to that nested item,
+// not to this one.
 func taskCheckBox(n ast.Node) (node ast.Node, checked bool, ok bool) {
 	li, isLI := n.(*ast.ListItem)
 	if !isLI {
 		return nil, false, false
 	}
-	// Checkbox is an inline under the first paragraph/text block.
-	var find func(ast.Node) (*east.TaskCheckBox, bool)
-	find = func(x ast.Node) (*east.TaskCheckBox, bool) {
-		for c := x.FirstChild(); c != nil; c = c.NextSibling() {
-			if t, ok := c.(*east.TaskCheckBox); ok {
-				return t, true
-			}
-			if t, ok := find(c); ok {
-				return t, true
-			}
-		}
-		return nil, false
-	}
-	t, found := find(li)
-	if !found {
+	var kids ast.Node
+	switch first := li.FirstChild().(type) {
+	case *ast.Paragraph, *ast.TextBlock:
+		kids = first
+	default:
 		return nil, false, false
 	}
-	return t, t.IsChecked, true
-}
-
-func stripEmptyParagraphs(nodes []Node) []Node {
-	out := nodes[:0]
-	for _, n := range nodes {
-		if n.Type == "paragraph" && len(n.Content) == 0 {
-			continue
+	for c := kids.FirstChild(); c != nil; c = c.NextSibling() {
+		if t, ok := c.(*east.TaskCheckBox); ok {
+			return t, t.IsChecked, true
 		}
-		out = append(out, n)
 	}
-	return out
+	return nil, false, false
 }
 
 type markStack []Mark
@@ -404,12 +449,19 @@ func (c *converter) walkInlines(n ast.Node, marks markStack, out []Node) ([]Node
 			out = append(out, textNode(s, marks))
 
 		case *ast.String:
+			if len(ch.Value) == 0 {
+				continue
+			}
 			out = append(out, textNode(string(ch.Value), marks))
 
 		case *ast.CodeSpan:
 			inner := c.codeSpanText(ch)
-			m := append(marks[:len(marks):len(marks)], Mark{Type: "code"})
-			out = append(out, textNode(inner, m))
+			if inner == "" {
+				continue
+			}
+			// A code mark cannot share a text node with strong, em or
+			// strike. Keep a surrounding link; drop the others.
+			out = append(out, textNode(inner, codeMarks(marks)))
 
 		case *east.TaskCheckBox:
 			// Handled at list-item level; do not emit as text.
@@ -564,6 +616,65 @@ func isSVGTarget(s string) bool {
 		return strings.HasSuffix(strings.ToLower(s), ".svg")
 	}
 	return strings.EqualFold(path.Ext(u.Path), ".svg")
+}
+
+// listItemAllowed is the block set a listItem may contain.
+// bodiedExtension is absent: a mermaid fence in an item is lifted out.
+var listItemAllowed = map[string]bool{
+	"paragraph":   true,
+	"bulletList":  true,
+	"orderedList": true,
+	"taskList":    true,
+	"mediaSingle": true,
+	"codeBlock":   true,
+	"extension":   true,
+}
+
+// blockquoteAllowed is the block set a blockquote may contain.
+var blockquoteAllowed = map[string]bool{
+	"paragraph":   true,
+	"orderedList": true,
+	"bulletList":  true,
+	"codeBlock":   true,
+	"mediaSingle": true,
+	"mediaGroup":  true,
+	"extension":   true,
+}
+
+// packInlineBlocks wraps the inline runs between images in the supplied
+// paragraph or heading, with each image emitted as a sibling block.
+func packInlineBlocks(inlines []Node, block Node) []Node {
+	var out []Node
+	start := 0
+	for i, n := range inlines {
+		if n.Type != "mediaSingle" {
+			continue
+		}
+		if start < i {
+			block.Content = inlines[start:i]
+			out = append(out, block)
+		}
+		out = append(out, n)
+		start = i + 1
+	}
+	if start < len(inlines) {
+		block.Content = inlines[start:]
+		out = append(out, block)
+	}
+	return out
+}
+
+// codeMarks keeps a code span valid when it sits inside emphasis or
+// strike. The schema allows code together with link, and not with
+// strong, em or strike.
+func codeMarks(marks markStack) markStack {
+	kept := make(markStack, 0, len(marks)+1)
+	for _, m := range marks {
+		if m.Type == "link" {
+			kept = append(kept, m)
+		}
+	}
+	return append(kept, Mark{Type: "code"})
 }
 
 func textNode(s string, marks markStack) Node {
