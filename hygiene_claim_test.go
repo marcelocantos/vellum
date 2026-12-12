@@ -118,9 +118,6 @@ func allowedSkipNames(script string) ([]string, error) {
 		}
 		names = append(names, fields[0])
 	}
-	if len(names) == 0 {
-		return nil, fmt.Errorf("allowed_skips is empty")
-	}
 	return names, nil
 }
 
@@ -200,7 +197,7 @@ func TestHygieneEvidence_FailsWhenTheClaimIsFalse(t *testing.T) {
 			t.Fatal("negative control setup: clipboard no longer contains HTML Format, so the old evidence would have failed too")
 		}
 		const falseDesc = "Proven by the suite with VELLUM_REQUIRE_DEPS=1 and 0 skips on the VM"
-		if err := windowsSkipClaim(falseDesc, skips); err == nil {
+		if err := windowsSkipClaim(falseDesc, []string{"TestPlantedSkip"}); err == nil {
 			t.Fatal("negative control: a zero-skip claim still counts while allowed_skips names a test")
 		}
 

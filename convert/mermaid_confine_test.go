@@ -22,7 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/marcelocantos/vellum/internal/fileurl"
 	"github.com/marcelocantos/vellum/internal/testdeps"
 )
 
@@ -45,41 +44,57 @@ func TestMmdcCommand_RefusesAShellScript(t *testing.T) {
 func TestMmdcCommand_ImportsTheConfineHook(t *testing.T) {
 	testdeps.Need(t, "node")
 	bin := t.TempDir()
-	body := "#!/usr/bin/env node\n"
-	name := "mmdc"
+	const fixture = `#!/usr/bin/env node
+if (typeof globalThis.__vellumMermaidConfirm !== "function") {
+  throw new Error("confinement hook was not loaded before the script");
+}
+`
+	var script string
 	if runtime.GOOS == "windows" {
-		// This case is the shebang path. Windows uses the npm shim,
-		// covered by the refusal test above when the shim is not one.
-		t.Skip("shebang mmdc is the non-Windows launch")
-	}
-	script := filepath.Join(bin, name)
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
+		// npm's global bin is mmdc.cmd. The shim names the script
+		// relative to itself; node --import runs that script.
+		script = filepath.Join(bin, "node_modules", "@mermaid-js", "mermaid-cli", "src", "cli.js")
+		if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(script, []byte(fixture), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		const shimText = "@ECHO off\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@mermaid-js\\mermaid-cli\\src\\cli.js\" %*\r\n"
+		if err := os.WriteFile(filepath.Join(bin, "mmdc.cmd"), []byte(shimText), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		script = filepath.Join(bin, "mmdc")
+		if err := os.WriteFile(script, []byte(fixture), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	cmd, err := mmdcCommand(context.Background(), []string{"-e", "png"})
+	cmd, err := mmdcCommand(confineCtx(t), []string{"-e", "png"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(cmd.Path, "node") && filepath.Base(cmd.Path) != "node" {
+	base := strings.TrimSuffix(filepath.Base(cmd.Path), ".exe")
+	if base != "node" {
 		t.Fatalf("command path = %q, want node", cmd.Path)
 	}
-	if len(cmd.Args) < 4 || cmd.Args[1] != "--import" || !strings.Contains(cmd.Args[2], "vellum-mmdc-confine-") || cmd.Args[3] != script {
-		t.Fatalf("args = %#v, want node --import <hook> %s", cmd.Args, script)
+	if len(cmd.Args) != 6 || cmd.Args[1] != "--import" || cmd.Args[3] != script {
+		t.Fatalf("expected node to preload the hook before running %s", script)
 	}
-	hookPath, ok := fileurl.ToPath(cmd.Args[2])
+	encoded, ok := strings.CutPrefix(cmd.Args[2], "data:text/javascript;base64,")
 	if !ok {
-		t.Fatalf("--import %q is not a file: URL; Node on Windows refuses a bare path", cmd.Args[2])
+		t.Fatal("expected the confine hook as an inline JavaScript module")
 	}
-	hook, err := os.ReadFile(hookPath)
+	hook, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(hook, []byte("registerHooks")) || !bytes.Contains(hook, []byte("request.respond")) {
-		t.Fatal("hook file is not the confine hook")
+	if string(hook) != mermaidConfineHook {
+		t.Fatal("imported hook differs from the embedded bytes")
 	}
-	if !bytes.Contains(hook, []byte("vellumReuseBrowser")) || !bytes.Contains(hook, []byte("__vellumMermaidConfirm")) {
-		t.Fatal("hook file does not keep one confined browser for later diagrams")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("load confinement hook before mmdc: %v\n%s", err, out)
 	}
 }
 
@@ -176,8 +191,12 @@ func TestMermaid_ConfinedMatchesUnconfinedAndFetchesNothing(t *testing.T) {
 	t.Run("plain png matches unconfined", func(t *testing.T) {
 		pngEqual(t, confinedPNG(t, plain), unconfinedMermaid(t, plain, MermaidPNG))
 	})
+	worker := sharedMermaid.cmd
 	t.Run("plain svg matches unconfined", func(t *testing.T) {
 		got := confinedSVG(t, plain)
+		if worker == nil || sharedMermaid.cmd != worker {
+			t.Fatal("PNG and SVG renders did not share the same confined worker")
+		}
 		want := embedMermaidSVG(unconfinedMermaid(t, plain, MermaidSVG))
 		if got != want {
 			t.Fatalf("svg differs: confined %d bytes, unconfined %d bytes", len(got), len(want))

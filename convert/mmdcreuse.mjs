@@ -1,5 +1,5 @@
 // One confined Chromium for every diagram this process renders.
-// node --import <mmdchook.mjs> mmdcreuse.mjs
+// node --import <embedded hook data URL> --input-type=module --eval <embedded worker>
 // The hook rewrites mermaid-cli and exports vellumReuseBrowser only when
 // it recognised that install. Diagrams are pages on that browser, not
 // new browser processes (🎯T111).

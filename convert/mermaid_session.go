@@ -17,8 +17,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
-
-	"github.com/marcelocantos/vellum/internal/fileurl"
 )
 
 // mermaidSession is one confined Chromium for the process. mmdc's cost
@@ -144,21 +142,15 @@ func (s *mermaidSession) start(ctx context.Context, mmdc string) error {
 	if _, err := os.Stat(entry); err != nil {
 		return notConfined(err.Error())
 	}
-	hook, err := mermaidConfineHookPath()
-	if err != nil {
-		return fmt.Errorf("mmdc: confine hook: %w", err)
-	}
-	worker, err := mermaidReuseWorkerPath()
-	if err != nil {
-		return fmt.Errorf("mmdc: reuse worker: %w", err)
-	}
 	var tokenBytes [16]byte
 	if _, err := rand.Read(tokenBytes[:]); err != nil {
 		return fmt.Errorf("mmdc: confine token: %w", err)
 	}
 	token := "vellum-mmdc-confined-" + hex.EncodeToString(tokenBytes[:])
 
-	cmd := exec.Command(node, "--import", fileurl.FromPath(hook), worker)
+	// Both scripts come from the binary. Evaluating the worker as an ES
+	// module leaves standard input available for the render requests.
+	cmd := exec.Command(node, "--import", mermaidConfineHookURL(), "--input-type=module", "--eval", mermaidReuseWorker)
 	cmd.Env = append(os.Environ(), "VELLUM_MMDC_CONFINED_TOKEN="+token, "VELLUM_MMDC_ENTRY="+entry)
 	// Own the reader so cmd.Wait cannot close stdout during a decode.
 	stdout, childOut, err := os.Pipe()

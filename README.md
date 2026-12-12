@@ -19,9 +19,9 @@ vellum shells out to external tools at conversion time. Each must be on `PATH` w
 - **One of two renderer backends:**
   - **[WeasyPrint](https://www.courtbouillon.org/weasyprint)** 60 or later — **default**. BSD-3 licensed, open-source, no commercial entanglement. Install with `brew install weasyprint` (or `pipx install weasyprint`).
   - **[Prince](https://www.princexml.com/download/)** 16.2 or later — opt-in. Proprietary, free for non-commercial use with a first-page watermark; commercial license required for commercial use. Marginally better typography (kerning, optical sizing) and ~6× faster on typical documents.
-- **[Node.js](https://nodejs.org/)** — runtime for KaTeX math rendering.
+- **[Node.js](https://nodejs.org/)** — runtime for KaTeX and Mermaid. Mermaid requires `module.registerHooks` from Node 22.15.0+ on the 22.x line, 23.5.0+ on the 23.x line, or Node 24 and later. With older builds, diagrams fall back to their source.
 - **[KaTeX](https://katex.org/)** — `npm install -g katex`. Vellum embeds the matching stylesheet and fonts (`scripts/vendor-katex.sh` refreshes them after an upgrade), so rendering never fetches from a CDN.
-- **[mermaid-cli](https://github.com/mermaid-js/mermaid-cli)** (`mmdc`) — `brew install mermaid-cli` (or the equivalent on your platform). Required only if your documents contain Mermaid diagrams.
+- **[mermaid-cli](https://github.com/mermaid-js/mermaid-cli)** (`mmdc`) — `brew install mermaid-cli` on macOS or `npm install -g @mermaid-js/mermaid-cli` on Windows. Vellum checks for `mmdc` before PDF conversion and uses it to render Mermaid diagrams.
 - **[pandoc](https://pandoc.org/)** — `brew install pandoc`. Required for rich-text import (RTF, DOCX, HTML, …) with image extraction and for RTF and PowerPoint file output.
 - **[poppler](https://poppler.freedesktop.org/)** — `brew install poppler` (`pdftoppm`, `pdftotext`). Required for PDF import (page images + text).
 
@@ -31,14 +31,17 @@ vellum uses WeasyPrint by default. To opt into Prince either set `backend: princ
 
 ### Chromium for mmdc
 
-`mmdc` uses Puppeteer to drive a headless Chromium. On first run it may fail with a message naming the exact `chrome-headless-shell` version it expects. Install it into the `mermaid-cli` prefix:
+Vellum uses the installed mermaid-cli's Puppeteer to launch its matching `chrome-headless-shell` build with `headless: "shell"` and `pipe: true`. Each Vellum process shares one Chromium across diagrams. A browser is installed separately. The Homebrew mermaid-cli 12.2.0 build pairs Puppeteer 25.16.0 with chrome-headless-shell 156.0.8078.47. Other installations can resolve a different Puppeteer version. [Puppeteer browser versions](https://pptr.dev/supported-browsers)
+
+If Vellum reports a missing browser, install the named build using the same account and Puppeteer cache as Vellum. The Homebrew pairing above uses this command.
 
 ```sh
-cd /opt/homebrew/Cellar/mermaid-cli/*/libexec
-npx puppeteer browsers install chrome-headless-shell@<version>
+npx --yes puppeteer@25.16.0 browsers install chrome-headless-shell@156.0.8078.47
 ```
 
-Substitute `<version>` with the value printed in the error message.
+Use your installation's Puppeteer version and the browser version printed in the error message. Preserve `PUPPETEER_CACHE_DIR` if Vellum sets it.
+
+Vellum passes the embedded hook and worker directly to Node. The hook enables request interception before the render page loads. Chromium can use the render page, inline `data:` and `blob:` URLs, and mermaid-cli's allow-listed assets. Other file and HTTP image requests receive a transparent image without fetching the named resource. A mermaid-cli release the hook does not recognise leaves diagrams as source. The hook does not control DNS, WebSocket, or WebRTC. Details are in the agent guide under Mermaid confinement.
 
 ## Installation
 

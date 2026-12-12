@@ -34,7 +34,6 @@ wake_attempts=36               # x 5s: how long to wait for a woken VM
 # skip fails the run, and so does one of these that no longer skips (then
 # remove it here). Each names the target that will remove it.
 allowed_skips=(
-	TestMmdcCommand_ImportsTheConfineHook # 🎯T69: Mermaid confinement on Windows
 )
 
 work="$(mktemp -d)"
@@ -103,26 +102,36 @@ if [[ $rc -ne 0 ]]; then
 	grep -E -B2 -A12 -- '--- FAIL' "$log" >&2 || tail -40 "$log" >&2
 	exit 1
 fi
+if [[ ! -s "$log" ]]; then
+	echo "windows-gate: missing or empty test output from $host" >&2
+	exit 1
+fi
+if ! grep -q '^ok[[:blank:]]' "$log"; then
+	echo "windows-gate: no successful package results from $host" >&2
+	exit 1
+fi
 
-# Skip census against allowed_skips.
-skipped="$(grep -E -- '--- SKIP: ' "$log" | sed -E 's/.*--- SKIP: ([^ ]+).*/\1/' | sort -u)"
+# awk succeeds without matches. A read or sort error fails under pipefail.
+skipped="$(awk '/--- SKIP: / { sub(/^.*--- SKIP: /, ""); print $1 }' "$log" | sort -u)"
 status=0
-for t in $skipped; do
+n=0
+while IFS= read -r t; do
+	[[ -n "$t" ]] || continue
+	n=$((n + 1))
 	known=0
-	for a in "${allowed_skips[@]}"; do [[ "$t" == "$a" ]] && known=1; done
+	for a in ${allowed_skips[@]+"${allowed_skips[@]}"}; do [[ "$t" == "$a" ]] && known=1; done
 	if [[ $known -eq 0 ]]; then
 		echo "windows-gate: unexpected skip: $t" >&2
-		grep -E -B3 -- "--- SKIP: $t" "$log" >&2
+		grep -F -B3 -- "--- SKIP: $t " "$log" >&2
 		status=1
 	fi
-done
-for a in "${allowed_skips[@]}"; do
-	if ! printf '%s\n' "$skipped" | grep -qx "$a"; then
+done <<< "$skipped"
+for a in ${allowed_skips[@]+"${allowed_skips[@]}"}; do
+	if ! printf '%s\n' "$skipped" | grep -Fqx -- "$a"; then
 		echo "windows-gate: $a no longer skips; remove it from allowed_skips in $0" >&2
 		status=1
 	fi
 done
 [[ $status -eq 0 ]] || exit 1
 
-n="$(printf '%s\n' "$skipped" | grep -c . || true)"
 echo "windows-gate: green on $host (skipped=$n, all on the allowed list)"

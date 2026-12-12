@@ -77,8 +77,7 @@ amd64). Windows is proven on the Parallels "Windows 11" arm64 VM on
 Colossus (`ssh hms-vm`) by the gate itself: `cv windows`
 (`scripts/windows-gate.sh`) copies the working tree there, runs
 `VELLUM_REQUIRE_DEPS=1 go test ./... -count=1 -v`. The Windows census
-requires exactly the named skips listed in the script, each tied to an
-open Windows target. Windows arm64 has no race detector. The script wakes
+requires zero skips. Windows arm64 has no race detector. The script wakes
 a stopped or suspended VM and fails when it cannot reach it. Do not copy a tree to the VM by
 hand with macOS `tar`: without `COPYFILE_DISABLE=1` it adds AppleDouble
 `._` files, which break `FuzzDocument`. The Windows

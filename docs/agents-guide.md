@@ -57,14 +57,9 @@ must succeed before vellum is usable — do not stop after `brew install`.**
    brew install poppler
    ```
 
-   `mmdc` requires a specific Chromium version on first run. If it
-   fails with a "Could not find Chrome" message, install the exact
-   version it names:
-
-   ```sh
-   cd /opt/homebrew/Cellar/mermaid-cli/*/libexec
-   npx puppeteer browsers install chrome-headless-shell@<version>
-   ```
+   Install mermaid-cli on Windows with `npm install -g @mermaid-js/mermaid-cli`.
+   See [Mermaid confinement](#mermaid-confinement) for the Node and
+   browser requirements.
 
 3. **Start the daemon and register vellum as an HTTP MCP server.**
 
@@ -631,6 +626,57 @@ Soft-fail behaviour is unchanged: a failed diagram becomes a
 `<pre class="mermaid-error">` fallback, is logged, and surfaces as a
 soft error (CLI non-zero exit / MCP `errors`).
 
+## Mermaid confinement
+
+mmdc's Chromium renders each diagram on a `file:` page. Without the
+confine hook, a path, a `file:` URL, or an http URL in the diagram is
+fetched and its pixels are in the picture. Vellum runs one confined
+Chromium per process.
+
+**Environment.** The hook requires `module.registerHooks`, available
+in Node 22.15.0+ on the 22.x line, 23.5.0+ on the 23.x line, and Node 24
+and later. With older builds, diagrams fall back to their source.
+Install the `chrome-headless-shell` that the installed mermaid-cli's
+Puppeteer expects. The worker launches it with `headless: "shell"` and
+`pipe: true`. For example, Homebrew mermaid-cli 12.2.0 ships with
+Puppeteer 25.16.0, which expects chrome-headless-shell 156.0.8078.47.
+If the browser is missing, use the Puppeteer version in the installation
+and the shell version in the error to install it into Vellum's Puppeteer
+cache. [Browser installation example](../README.md#chromium-for-mmdc)
+
+On Windows, Vellum reads npm's `mmdc.cmd` shim to locate mermaid-cli.
+On macOS, it follows the Node shebang. Vellum preloads the hook with
+`node --import <data URL>` and evaluates the worker as an ES module.
+Both scripts come directly from the Vellum binary, leaving no cache
+or temporary script for another process to replace before import.
+
+Each launch draws 16 random bytes into `VELLUM_MMDC_CONFINED_TOKEN`.
+The hook removes that variable from the environment and returns the
+token only after it has rewritten both
+`/@mermaid-js/mermaid-cli/src/puppeteerIntercept.js` and
+`src/index.js`, and a browser has launched through those rewrites.
+`VELLUM_MMDC_ENTRY` is that `index.js`. A ready message with any
+other token is refused.
+
+**What confinement stops.** A diagram that names an image by absolute
+path, by a path that climbs out of mmdc, by a protocol-relative path,
+by a `file:` URL, or by an http URL — as an image shape, an HTML
+`img`, or an SVG image — is answered with a 1×1 transparent PNG.
+Chromium does not open the file and does not send the request. An
+mmdc the hook does not recognise (another directory layout, or a
+release that moves the two rewritten lines) never reports the token.
+Vellum refuses that output, and the diagram falls back to its source.
+
+**What confinement does not stop.** DNS lookups: interception does
+not see name resolution. WebSocket and WebRTC: those need script, and
+Mermaid's strict security level does not run it. `data:` and `blob:`
+URLs, and the render page itself, which are how the diagram's own
+pixels are drawn. mermaid-cli's own allow-listed install assets,
+which its interceptor still serves. This boundary assumes the Node
+runtime, launch environment and mermaid-cli installation are trusted.
+It protects against diagram content and leaves OS-level process
+isolation to the operating system.
+
 ## Mermaid scale hint
 
 Mermaid diagrams can overflow the PDF page when they are dense. To
@@ -690,7 +736,10 @@ the list. PDF reader bookmarks (`style.bookmarks`) stay independent.
   expressions render as an error span rather than crashing the build.
 - Mermaid and math rendering are performed server-side before the PDF
   backend sees the document. HTML/view sinks carry static SVG (and
-  KaTeX HTML); the PDF path embeds Mermaid as PNG data URIs.
+  KaTeX HTML); the PDF path embeds Mermaid as PNG data URIs. Mermaid's
+  Chromium is confined: see [Mermaid confinement](#mermaid-confinement).
+  An unrecognised mermaid-cli, or a Node without `module.registerHooks`,
+  makes the diagram fall back to its source.
 
 ## Error handling
 

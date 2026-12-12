@@ -317,8 +317,8 @@ Required external binaries on `PATH`:
 - **One renderer backend** (selectable via config or per-call):
   - `weasyprint` — WeasyPrint 60 or later. **stable** (default).
   - `prince` — Prince 16.2 or later. **stable** (opt-in via `backend: prince`).
-- `node` — any recent Node.js. **stable**.
-- `mmdc` — mermaid-cli. **stable**.
+- `node` — **stable**. The embedded Mermaid hook requires `module.registerHooks`, available in Node 22.15.0+ on the 22.x line, 23.5.0+ on the 23.x line, and Node 24 and later. Diagrams fall back to source on older builds.
+- `mmdc` — mermaid-cli. **stable**. A release whose `src/index.js` or `src/puppeteerIntercept.js` the confine hook does not recognise leaves diagrams as source. The installed Puppeteer version determines the required `chrome-headless-shell` build. Vellum launches it with `headless: "shell"` and `pipe: true` and shares one browser per process.
 - `pandoc` — Pandoc 3.x. **needs review** (rich-text import with `--extract-media`, RTF file output, and pptx output via `--reference-doc`. Checked when needed.)
 - `pdftoppm` / `pdftotext` — Poppler. **needs review** (PDF import: page images + text; lazily checked).
 
@@ -337,9 +337,8 @@ These are inputs to the agent's `## 1.0 judgment`. They do not authorize the cut
   windows-arm64/amd64. The full suite runs with `VELLUM_REQUIRE_DEPS=1`
   on macOS and the Windows 11 arm64 VM. On macOS, the census uses
   `go test -json` to allow only skips with a recorded pasteboard reason
-  for that package and test. On Windows, the gate requires one named
-  skip, `TestMmdcCommand_ImportsTheConfineHook`, until 🎯T69. Paste into
-  Word and Outlook has not been checked yet (🎯T48).
+  for that package and test. On Windows, the gate allows no skips
+  (🎯T69). Paste into Word and Outlook has not been checked yet (🎯T48).
 - **Runtime dependency installer.** **Additive.** First-time setup of `mmdc` + its
   pinned Chromium is a consistent pain point. A `vellum doctor` or
   equivalent one-shot setup command can land later.

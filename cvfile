@@ -62,8 +62,9 @@ $binary: $gosrc go.mod go.sum
     $runner $withcc sh -c 'out=$$(VELLUM_REQUIRE_DEPS=1 $go test ./... -count=1 -race -json) || { printf "%s\n" "$$out" >&2; exit 1; }; \
         printf "%s\n" "$$out" | $go run ./internal/skipcensus/cmd'
 
-# The suite on the Windows VM, with its own skip census (one allowed skip
-# per open Windows target, locked in both directions). Wakes the VM if
+# The suite on the Windows VM, with its own skip census. allowed_skips is
+# empty (🎯T69): a skip that is not listed fails the run, and a listed
+# skip that stops skipping fails it too. Wakes the VM if
 # Parallels has it stopped or suspended; fails if it cannot reach it.
 !windows:
     $runner ./scripts/windows-gate.sh

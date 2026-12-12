@@ -113,16 +113,16 @@ items:
     dim: correctness
     desc: >-
       Windows port (arm64 + amd64): clipboard, file references, viewer
-      service, zips. Proven by the suite with VELLUM_REQUIRE_DEPS=1 on the
-      Parallels Windows 11 arm64 VM (ssh hms-vm). The allow-list is
-      TestMmdcCommand_ImportsTheConfineHook and the gate fails when that
-      list gains or loses a name. There is no Windows CI; the VM run is
-      the per-release check (see CLAUDE.md)
+      service, zips. Proven by the suite with VELLUM_REQUIRE_DEPS=1 and
+      0 skips on the Parallels Windows 11 arm64 VM (ssh hms-vm). The
+      allow-list is empty and the gate fails when that list gains a
+      name. There is no Windows CI; the VM run is the per-release check
+      (see CLAUDE.md)
     state: enforced
     cadence: per-release
     enforce: warning
     tier: 2
-    evidence: {file: {path: scripts/windows-gate.sh, matches: '(?m)^allowed_skips=\(\n\tTestMmdcCommand_ImportsTheConfineHook # [^\n]*\n\)$'}}
+    evidence: {file: {path: scripts/windows-gate.sh, matches: '(?m)^allowed_skips=\(\n\)$'}}
 
   - id: correctness.fuzzing
     dim: correctness

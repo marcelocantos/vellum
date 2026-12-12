@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/marcelocantos/vellum/internal/fileurl"
 	"github.com/marcelocantos/vellum/internal/shim"
 )
 
@@ -182,14 +181,8 @@ func mmdcCommand(ctx context.Context, args []string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	hook, err := mermaidConfineHookPath()
-	if err != nil {
-		return nil, fmt.Errorf("mmdc: confine hook: %w", err)
-	}
-	// --import takes a module specifier, not a path: Node reads a Windows
-	// path's drive letter as a URL scheme and refuses it.
 	argv := make([]string, 0, 3+len(args))
-	argv = append(argv, "--import", fileurl.FromPath(hook), script)
+	argv = append(argv, "--import", mermaidConfineHookURL(), script)
 	argv = append(argv, args...)
 	return exec.CommandContext(ctx, node, argv...), nil
 }
@@ -260,53 +253,10 @@ func nodeFromShebang(line string) (string, bool) {
 	return "", false
 }
 
-// mermaidConfineHookPath writes the embedded hook once per content hash.
-// The name is the hash, so a changed hook is a different file and a
-// concurrent writer that loses the rename still finds the same bytes.
-func mermaidConfineHookPath() (string, error) {
-	return hashedTempScript("vellum-mmdc-confine-", mermaidConfineHook)
-}
-
-func mermaidReuseWorkerPath() (string, error) {
-	return hashedTempScript("vellum-mmdc-reuse-", mermaidReuseWorker)
-}
-
-// hashedTempScript writes content to a temp path named by its hash.
-// A predictable name in the temp directory can be planted. Use the file
-// only when its bytes are the script we embed.
-func hashedTempScript(prefix, content string) (string, error) {
-	sum := sha256.Sum256([]byte(content))
-	dst := filepath.Join(os.TempDir(), prefix+hex.EncodeToString(sum[:])+".mjs")
-	if b, err := os.ReadFile(dst); err == nil && string(b) == content {
-		return dst, nil
-	}
-	_ = os.Remove(dst)
-	tmp, err := os.CreateTemp(os.TempDir(), prefix+"*.mjs")
-	if err != nil {
-		return "", err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.WriteString(content); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
-		return "", err
-	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
-		os.Remove(tmpName)
-		return "", err
-	}
-	if err := os.Rename(tmpName, dst); err != nil {
-		os.Remove(tmpName)
-		if b, readErr := os.ReadFile(dst); readErr == nil && string(b) == content {
-			return dst, nil
-		}
-		return "", fmt.Errorf("installing %s: %w", prefix, err)
-	}
-	return dst, nil
+// Pass the embedded bytes to Node directly. There is no script file to
+// replace between a content check and Node's import.
+func mermaidConfineHookURL() string {
+	return "data:text/javascript;base64," + base64.StdEncoding.EncodeToString([]byte(mermaidConfineHook))
 }
 
 func regularFile(path string) bool {

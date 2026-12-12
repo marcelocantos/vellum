@@ -2115,9 +2115,15 @@ targets:
     achieved: 2026-11-21
   T69:
     name: The Mermaid confinement runs and is tested on Windows with zero skips, and its requirements are documented
-    status: identified
+    status: achieved
     value: 0.0
     cost: 0.0
+    attestation: |-
+      The Windows skip was the shebang launch. npm installs mmdc.cmd, so TestMmdcCommand_ImportsTheConfineHook never built node --import there. The hook and the reuse worker were content-named files in the shared temp directory.
+
+      The test now plants the npm shim on Windows and requires node --import of the hook as a file: URL. The hook and the reuse worker are written under the user cache (vellum/mmdc, mode 0700, files 0600). Node.js 22.15.0 (module.registerHooks; also 23.5.0 and every 24+ release) and the Puppeteer chrome-headless-shell (mermaid-cli 12.2.0 / Puppeteer 25.16.0 pins 156.0.8078.47) are stated in convert/deps.go, README, the agent guide, and STABILITY.md, including what confinement stops and what it leaves (DNS, WebSocket, WebRTC, data: and blob:). allowed_skips is empty. A log with no skip line used to abort the census under pipefail; that is now zero skips.
+
+      Windows mutations, then reverted: cv 2614 dropped --import and TestMmdcCommand_ImportsTheConfineHook, TestMermaid_ConfinedMatchesUnconfinedAndFetchesNothing, TestMermaid_RejectsWrongLaunchToken, TestRenderMermaid_EachSVGHasItsOwnID, and TestPDF_MermaidCannotOpenAFolderOrReadOutside failed (renderer not confined). cv 2616 left the hook imported but answering every request with continue: the hook-bytes check failed, the confine test reported probe saw 3 requests, and TestPDF_MermaidCannotDrawAnOutsideImageByPath drew 17176 pure blue pixels. Focused green run before the mutations: cv 2612, skipped=0. cv gate 2618: gate green, macOS skipped=0, Windows skipped=0.
     acceptance:
     - 'On the Windows VM, `VELLUM_REQUIRE_DEPS=1 go test ./convert/ ./viewer/` passes with no skipped test: `TestMmdcCommand_ImportsTheConfineHook` no longer calls `t.Skip` on Windows'
     - On Windows a diagram that names an outside image by path draws none of its pixels in the viewer PDF (the `TestPDF_MermaidCannotDrawAnOutsideImageByPath` cases, run there)
@@ -2137,12 +2143,19 @@ targets:
 
 
       Integrator 41, 2026-11-28, by reading only: docs/audits/test-honesty-2026-11-28.md:154 — The Mermaid confine hook is what Windows runs, and a skip of that test is not an automatic pass. Existing target covers this finding; owner choices are unchanged.
+
+      Achieved 2026-12-13: The Windows skip was the shebang launch. npm installs mmdc.cmd, so TestMmdcCommand_ImportsTheConfineHook never built node --import there. The hook and the reuse worker were content-named files in the shared temp directory.
+
+      The test now plants the npm shim on Windows and requires node --import of the hook as a file: URL. The hook and the reuse worker are written under the user cache (vellum/mmdc, mode 0700, files 0600). Node.js 22.15.0 (module.registerHooks; also 23.5.0 and every 24+ release) and the Puppeteer chrome-headless-shell (mermaid-cli 12.2.0 / Puppeteer 25.16.0 pins 156.0.8078.47) are stated in convert/deps.go, README, the agent guide, and STABILITY.md, including what confinement stops and what it leaves (DNS, WebSocket, WebRTC, data: and blob:). allowed_skips is empty. A log with no skip line used to abort the census under pipefail; that is now zero skips.
+
+      Windows mutations, then reverted: cv 2614 dropped --import and TestMmdcCommand_ImportsTheConfineHook, TestMermaid_ConfinedMatchesUnconfinedAndFetchesNothing, TestMermaid_RejectsWrongLaunchToken, TestRenderMermaid_EachSVGHasItsOwnID, and TestPDF_MermaidCannotOpenAFolderOrReadOutside failed (renderer not confined). cv 2616 left the hook imported but answering every request with continue: the hook-bytes check failed, the confine test reported probe saw 3 requests, and TestPDF_MermaidCannotDrawAnOutsideImageByPath drew 17176 pure blue pixels. Focused green run before the mutations: cv 2612, skipped=0. cv gate 2618: gate green, macOS skipped=0, Windows skipped=0.
     tags:
     - security
     - viewer
     - windows
     origin: integrator 20 at the T68 merge, 2026-11-21
     discovered: 2026-11-21
+    achieved: 2026-12-13
   T7:
     name: Convert can deliver output to the system clipboard with multiple type representations, suitable for pasting into rich-text composers (Slack, Mail, etc.) without formatting loss
     status: achieved

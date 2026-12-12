@@ -35,12 +35,12 @@ func RequiredDeps(backendName string) []Dep {
 	deps = append(deps,
 		Dep{
 			Name:    "node",
-			Purpose: "runs the KaTeX math renderer (requires global katex package: npm install -g katex)",
-			Install: "https://nodejs.org/ (then: npm install -g katex)",
+			Purpose: "KaTeX math and Mermaid confinement (module.registerHooks in Node.js 22.15.0+ on 22.x, 23.5.0+ on 23.x, or 24 and later). Without the hook, diagrams fall back to their source",
+			Install: "https://nodejs.org/ (then npm install -g katex)",
 		},
 		Dep{
 			Name:    "mmdc",
-			Purpose: "Mermaid diagram rendering",
+			Purpose: "Mermaid diagrams in the chrome-headless-shell build required by the installed Puppeteer. An unrecognised mermaid-cli release leaves diagrams as source",
 			Install: "npm install -g @mermaid-js/mermaid-cli",
 		},
 	)
