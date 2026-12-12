@@ -10,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/marcelocantos/vellum/internal/mdmath"
+	"github.com/marcelocantos/vellum/internal/testdeps"
 )
 
 // placeholderRe matches the HTML comment placeholders injected by the math
@@ -231,6 +234,26 @@ func TestRender_MathLeavesEveryCodeFormAlone(t *testing.T) {
 	}
 	if strings.Count(html, "vellum-deferred-math") != 1 || !strings.Contains(html, ">b</span>") {
 		t.Errorf("math after code lost:\n%s", html[strings.Index(html, "<body"):])
+	}
+	testCodeFormDollarsInHTML(t)
+}
+
+func TestRender_DisplayMathNextToCode(t *testing.T) {
+	testdeps.Need(t, "node")
+	src := "$$\na=1\n$$\n```\n$x$\n$$\n```\n" +
+		"$$\n~~~\n$y$\n~~~\n$$\n$$\nb=2\n$$\n"
+	rendered, _, err := Render(context.Background(), []byte(src), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := rendered[strings.Index(rendered, "<body"):]
+	if strings.Count(body, `<div class="katex-display">`) != 2 ||
+		strings.Count(body, `class="katex"`) != 2 || strings.Contains(body, `class="katex-error"`) {
+		t.Fatalf("display math lost or malformed:\n%s", body)
+	}
+	code := codeElementTexts(body)
+	if !mdmath.PayloadHeld(code, "$x$") || !mdmath.PayloadHeld(code, "$$") || !mdmath.PayloadHeld(code, "$y$") {
+		t.Fatalf("dollars lost from code: %q", code)
 	}
 }
 

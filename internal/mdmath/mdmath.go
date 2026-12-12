@@ -46,7 +46,10 @@ func Find(src string) []Span {
 	var spans []Span
 
 	// Display math: a "$$" line, then the next "$$" line, neither of them
-	// inside code, with at least one line between.
+	// inside code, with at least one line between. The interior must not
+	// overlap code: the placeholder replaces that whole range, and a code
+	// form between the two lines would lose its dollars. A rejected pair
+	// leaves the opener as text.
 	type line struct{ start, end int }
 	var lines []line
 	for start := 0; start < len(src); {
@@ -66,12 +69,17 @@ func Find(src string) []Span {
 		if !isDelim(lines[i]) {
 			continue
 		}
-		for j := i + 2; j < len(lines); j++ {
+		for j := i + 1; j < len(lines); j++ {
 			if !isDelim(lines[j]) {
 				continue
 			}
-			expr := strings.TrimSpace(src[lines[i].end+1 : lines[j].start])
-			if expr != "" {
+			// An adjacent delimiter makes the pair empty. Leave it
+			// available as the next opener instead of skipping past it.
+			start, end := lines[i].end+1, lines[j].start
+			if code.overlaps(start, end) {
+				break
+			}
+			if expr := strings.TrimSpace(src[start:end]); expr != "" {
 				spans = append(spans, Span{Start: lines[i].start, End: lines[j].end, Expr: expr, Display: true})
 				i = j
 			}
@@ -114,6 +122,15 @@ type ranges [][2]int
 func (r ranges) has(off int) bool {
 	i := sort.Search(len(r), func(i int) bool { return r[i][1] > off })
 	return i < len(r) && r[i][0] <= off
+}
+
+// overlaps reports whether any range intersects [start, end).
+func (r ranges) overlaps(start, end int) bool {
+	if end <= start {
+		return false
+	}
+	i := sort.Search(len(r), func(i int) bool { return r[i][1] > start })
+	return i < len(r) && r[i][0] < end
 }
 
 // codeRanges returns where src has code: fenced and indented code block

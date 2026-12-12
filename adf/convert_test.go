@@ -358,10 +358,16 @@ func TestConvert_DollarMathResidue_DisplayAndInline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw2, _ := json.Marshal(doc2)
-	// Inline code keeps $notmath$ as code mark text, not forced latex block only.
-	if !strings.Contains(string(raw2), "$notmath$") && !strings.Contains(string(raw2), "notmath") {
-		t.Fatalf("code-protected math mangled: %s", raw2)
+	// Inline code keeps $notmath$, and the fence keeps $also$, as code.
+	// Both dollars have to be there: text "notmath" with the dollars
+	// removed is the failure this check exists to catch.
+	if err := dollarsStayInADFCode(doc2); err != nil {
+		t.Fatal(err)
+	}
+	// Negative control: the same document with every dollar removed still
+	// has the words. The old check passed that. This one must not.
+	if dollarsStayInADFCode(withoutDollars(doc2)) == nil {
+		t.Fatal("negative control: dollars-stripped ADF still counts as success")
 	}
 }
 
@@ -423,6 +429,7 @@ func TestConvert_MathLeavesIndentedFenceAlone(t *testing.T) {
 			t.Errorf("%q: code became math: %s", src, s)
 		}
 	}
+	testCodeFormDollarsInADF(t)
 }
 
 // Code is no longer swapped out for <!--ADFCODE:n--> sentinels, so a
