@@ -248,6 +248,11 @@ func (s *Server) Handler() http.Handler {
 		ChromeEditPath:       true,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has(openQueryKey) {
+			// Keep launch URLs out of referrers, including mux redirects
+			// and requests that do not qualify for redemption.
+			w.Header().Set("Referrer-Policy", "no-referrer")
+		}
 		// The liveness probe serves a constant response and needs no browser context.
 		if r.URL.Path == HealthPath {
 			mux.ServeHTTP(w, r)
@@ -467,21 +472,22 @@ func (s *Server) handlePath(w http.ResponseWriter, r *http.Request) {
 	}
 	ext := strings.ToLower(filepath.Ext(fsPath))
 	if ext == ".md" || ext == ".markdown" {
-		// A top-level navigation exchanges its document-bound code for
-		// a grant and a Strict cookie for later typed URLs. The redirect
-		// removes the spent code from the address bar.
-		if r.Method == http.MethodGet && openedByUser(r) {
-			code := r.URL.Query().Get(openQueryKey)
-			if code != "" && s.redeemOpenCode(fsPath, code) && s.grant(fsPath) == nil {
-				s.setOpenCookie(w)
-				w.Header().Set("Cache-Control", "no-store")
-				w.Header().Set("Referrer-Policy", "no-referrer")
-				http.Redirect(w, r, stripOpenQuery(r.URL), http.StatusFound)
+		q := r.URL.Query()
+		if q.Has(openQueryKey) {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Method != http.MethodGet || !openedByUser(r) ||
+				!s.redeemOpenCode(fsPath, q.Get(openQueryKey)) || s.grant(fsPath) != nil {
+				http.Error(w, "browser open was not authorized", http.StatusForbidden)
 				return
 			}
-			if code == "" && s.openTokenMatches(openCookieValue(r)) {
-				_ = s.grant(fsPath)
-			}
+			// Redirect the spent code out of the address bar before
+			// rendering the document or loading its subresources.
+			s.setOpenCookie(w)
+			http.Redirect(w, r, stripOpenQuery(r.URL), http.StatusFound)
+			return
+		}
+		if r.Method == http.MethodGet && openedByUser(r) && s.openTokenMatches(openCookieValue(r)) {
+			_ = s.grant(fsPath)
 		}
 		s.serveMarkdown(w, r, fsPath, false)
 		return

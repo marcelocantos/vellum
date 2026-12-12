@@ -112,8 +112,12 @@ func TestGrant_OpenCodeAuthorizesAndLeavesTheBar(t *testing.T) {
 		t.Fatal(err)
 	}
 	replay.Body.Close()
-	if replay.StatusCode == http.StatusFound || len(replay.Cookies()) != 0 {
-		t.Fatal("a spent open code was redeemed again")
+	if replay.StatusCode != http.StatusForbidden || len(replay.Cookies()) != 0 {
+		t.Fatal("a spent open code did not receive a refusal")
+	}
+	if replay.Header.Get("Referrer-Policy") != "no-referrer" ||
+		replay.Header.Get("Cache-Control") != "no-store" {
+		t.Fatal("a refused launch URL is missing referrer or cache protection")
 	}
 	page, err := http.Get(ts.URL + pathURL(doc))
 	if err != nil {
@@ -145,6 +149,10 @@ func TestGrant_OpenCodeAuthorizesAndLeavesTheBar(t *testing.T) {
 	bareResp.Body.Close()
 	if bareResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("secret without navigation: status %d, want 403", bareResp.StatusCode)
+	}
+	if bareResp.Header.Get("Referrer-Policy") != "no-referrer" ||
+		bareResp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatal("a refused non-navigation is missing referrer or cache protection")
 	}
 	if err := s.checkServed(bare); err == nil {
 		t.Fatal("secret without navigation added a root")
