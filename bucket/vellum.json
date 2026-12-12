@@ -1,16 +1,16 @@
 {
-    "version": "0.50.0",
+    "version": "0.51.0",
     "description": "Document preparation: Markdown to PDF/HTML/PowerPoint, rich-text import, clipboard, and a localhost Markdown viewer with MCP.",
     "homepage": "https://github.com/marcelocantos/vellum",
     "license": "Apache-2.0",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/marcelocantos/vellum/releases/download/v0.50.0/vellum-0.50.0-windows-amd64.zip",
-            "hash": "cf4b1995fa4a8dd3da3084e6abe721fdd4b434b91a8ac48adfd8255c14752be1"
+            "url": "https://github.com/marcelocantos/vellum/releases/download/v0.51.0/vellum-0.51.0-windows-amd64.zip",
+            "hash": "5c71757e46a06640b8fd75ec52e45451d7f0123dcb8c075f2913625f52f59c7e"
         },
         "arm64": {
-            "url": "https://github.com/marcelocantos/vellum/releases/download/v0.50.0/vellum-0.50.0-windows-arm64.zip",
-            "hash": "35837e755f384a1c094783464b66ba10dd848dcaec584e1dd08ef76610c3c5e2"
+            "url": "https://github.com/marcelocantos/vellum/releases/download/v0.51.0/vellum-0.51.0-windows-arm64.zip",
+            "hash": "b14c5b8bc95b3b83f83a43db200ee4060dff8271b6fdf1eb2cf477ae8460be11"
         }
     },
     "bin": "vellum.exe",
