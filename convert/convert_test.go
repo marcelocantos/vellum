@@ -5,6 +5,7 @@ package convert
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,10 +44,36 @@ func mustBackend(t *testing.T, name string) Backend {
 	return b
 }
 
+// checkPageText returns an error when pdftotext cannot show every wanted
+// string in the page text. A textless PDF fails here; it does not pass.
+func checkPageText(dir, pdfPath string, wants ...string) error {
+	txt := filepath.Join(dir, "page.txt")
+	out, err := exec.Command("pdftotext", pdfPath, txt).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("pdftotext: %v: %s", err, out)
+	}
+	body, err := os.ReadFile(txt)
+	if err != nil {
+		return fmt.Errorf("read text: %v", err)
+	}
+	text := string(body)
+	for _, want := range wants {
+		if !strings.Contains(text, want) {
+			return fmt.Errorf("extracted text missing %q; got:\n%s", want, text)
+		}
+	}
+	return nil
+}
+
 // TestConvert_EndToEnd exercises the full Markdown → PDF pipeline once per
 // available backend. Both renderers accept the same HTML input so the test
 // body is identical across backends.
+//
+// 🎯T99: the page-text check is required. A missing pdftotext fails when
+// VELLUM_REQUIRE_DEPS=1 and skips otherwise, which the gate's skip census
+// rejects. It must not return success.
 func TestConvert_EndToEnd(t *testing.T) {
+	testdeps.Need(t, "pdftotext")
 	for _, backend := range backends(t) {
 		t.Run(backend, func(t *testing.T) {
 			dir := t.TempDir()
@@ -86,26 +113,33 @@ func TestConvert_EndToEnd(t *testing.T) {
 				t.Errorf("header = %q, want %q", string(head), "%PDF-")
 			}
 
-			if _, err := exec.LookPath("pdftotext"); err != nil {
-				t.Logf("pdftotext not on PATH; skipping textual content check")
-				return
-			}
-			txt := filepath.Join(dir, "doc.txt")
-			cmd := exec.Command("pdftotext", out, txt)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("pdftotext: %v: %s", err, string(out))
-			}
-			body, err := os.ReadFile(txt)
-			if err != nil {
-				t.Fatalf("read text: %v", err)
-			}
-			text := string(body)
-			for _, want := range []string{"Hello Vellum", "Hello", "world"} {
-				if !strings.Contains(text, want) {
-					t.Errorf("extracted text missing %q; got:\n%s", want, text)
-				}
+			if err := checkPageText(dir, out, "Hello Vellum", "Hello", "world"); err != nil {
+				t.Error(err)
 			}
 		})
+	}
+}
+
+// textlessPDF is a one-page PDF whose page has no text operators.
+// pdftotext exits 0 and extracts no words.
+const textlessPDF = "%PDF-1.4\n" +
+	"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n" +
+	"2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n" +
+	"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj\n" +
+	"trailer<</Size 4/Root 1 0 R>>\n" +
+	"%%EOF\n"
+
+// 🎯T99: the same page-text check the end-to-end test uses must reject a
+// PDF that has no page text. A header check alone would let this pass.
+func TestConvert_PageTextCheckRejectsTextlessPDF(t *testing.T) {
+	testdeps.Need(t, "pdftotext")
+	dir := t.TempDir()
+	pdf := filepath.Join(dir, "empty.pdf")
+	if err := os.WriteFile(pdf, []byte(textlessPDF), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPageText(dir, pdf, "Hello Vellum"); err == nil {
+		t.Fatal("textless PDF reported the page text present")
 	}
 }
 

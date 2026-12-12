@@ -93,7 +93,7 @@ if cli doc.md -o doc.pdf && [[ -s doc.pdf ]]; then
 	m="$(has doc.pdf.txt "Verify Release Fixture" "Second Heading" tableCellOmega codeSentinel42)" || why="$why $m"
 	[[ "$imgs" -ge 1 ]] || why="$why no embedded image (mermaid PNG)"
 	pdffonts doc.pdf | grep -q KaTeX || why="$why no KaTeX font embedded"
-	python3 "$HERE/pdf-anchor-check.py" doc.pdf second-heading >"$W/anchor.log" 2>&1 || why="$why $(tail -1 "$W/anchor.log")"
+	python3 "$HERE/pdf-anchor-check.py" doc.pdf second-heading "Second Heading" >"$W/anchor.log" 2>&1 || why="$why $(tail -1 "$W/anchor.log")"
 	if [[ -z "$why" ]]; then ok "cli md→pdf: $pages page, text, $imgs image(s) (mermaid), KaTeX fonts, #second-heading link is internal"
 	else bad "cli md→pdf" "$why"; fi
 else bad "cli md→pdf" "$(tail -3 "$W/cli.log")"; fi
