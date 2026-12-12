@@ -6,6 +6,7 @@ package convert
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marcelocantos/vellum/embed"
 	"github.com/marcelocantos/vellum/internal/fileurl"
@@ -87,6 +89,147 @@ func TestKaTeXVersionMatchesRenderer(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(out)); got != embed.KaTeXVersion {
 		t.Fatalf("renderer is katex %s but embed/katex is %s; run scripts/vendor-katex.sh", got, embed.KaTeXVersion)
+	}
+}
+
+// A damaged cache generation needs a complete replacement. Leave its
+// path available to readers that already hold links into that generation.
+func TestMaterialiseKaTeX_RewritesStaleSameVersionStylesheet(t *testing.T) {
+	base := t.TempDir()
+	dir, err := materialiseKaTeXIn(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cssPath := filepath.Join(dir, embed.KaTeXCSSName)
+	if err := os.WriteFile(cssPath, []byte("STALE-NOT-THE-EMBED"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, embed.KaTeXFontsDir)); err != nil {
+		t.Fatal(err)
+	}
+	rewritten, err := materialiseKaTeXIn(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rewritten == dir {
+		t.Fatal("replacement reused the damaged generation's directory")
+	}
+	if stale, err := os.ReadFile(cssPath); err != nil || string(stale) != "STALE-NOT-THE-EMBED" {
+		t.Fatalf("replacement altered the previous generation: %q, %v", stale, err)
+	}
+	onDisk, err := os.ReadFile(filepath.Join(rewritten, embed.KaTeXCSSName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedded, err := fs.ReadFile(embed.KaTeX(), embed.KaTeXCSSName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(onDisk, embedded) {
+		t.Fatal("stale same-version stylesheet was reused")
+	}
+	fonts, err := katexFontRefs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fonts) == 0 {
+		t.Fatal("embedded KaTeX tree has no fonts")
+	}
+	if _, err := os.Stat(filepath.Join(rewritten, filepath.FromSlash(fonts[0]))); err != nil {
+		t.Fatalf("rewrite left %s missing: %v", fonts[0], err)
+	}
+}
+
+func TestMaterialiseKaTeX_ConcurrentProcesses(t *testing.T) {
+	const childCache = "VELLUM_TEST_KATEX_CHILD_CACHE"
+	if base := os.Getenv(childCache); base != "" {
+		dir, err := materialiseKaTeXIn(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Println(dir)
+		return
+	}
+	base := t.TempDir()
+	versionDir := filepath.Join(base, "vellum", "katex", embed.KaTeXVersion)
+	if err := os.MkdirAll(versionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// An old binary would return this directory without inspecting the bytes.
+	if err := os.WriteFile(filepath.Join(versionDir, embed.KaTeXCSSName), []byte("old embed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	type result struct {
+		output []byte
+		err    error
+	}
+	results := make(chan result, 2)
+	for range cap(results) {
+		go func() {
+			cmd := exec.CommandContext(ctx, testBinary, "-test.run=^TestMaterialiseKaTeX_ConcurrentProcesses$")
+			cmd.Env = append(os.Environ(), childCache+"="+base)
+			output, err := cmd.CombinedOutput()
+			results <- result{output, err}
+		}()
+	}
+	paths := make([]string, 0, cap(results))
+	for range cap(results) {
+		r := <-results
+		if r.err != nil {
+			t.Fatalf("cache worker failed: %v\n%s", r.err, r.output)
+		}
+		firstLine, _, _ := strings.Cut(string(r.output), "\n")
+		paths = append(paths, strings.TrimSpace(firstLine))
+	}
+	if paths[0] != paths[1] || filepath.Dir(paths[0]) != versionDir {
+		t.Fatalf("workers should share a fresh tree under %s, got %q", versionDir, paths)
+	}
+	entries, err := os.ReadDir(versionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("want the legacy stylesheet and one published tree, got %v", entries)
+	}
+	embedded, err := fs.ReadFile(embed.KaTeX(), embed.KaTeXCSSName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if css, err := os.ReadFile(filepath.Join(paths[0], embed.KaTeXCSSName)); err != nil || !bytes.Equal(css, embedded) {
+		t.Fatalf("published stylesheet does not match the embed: %v", err)
+	}
+	for _, m := range cssURLRe.FindAllSubmatch(embedded, -1) {
+		if _, err := os.Stat(filepath.Join(paths[0], string(m[1]))); err != nil {
+			t.Errorf("published font %s: %v", m[1], err)
+		}
+	}
+}
+
+func TestMaterialiseKaTeX_RefusesLinkedCache(t *testing.T) {
+	base := t.TempDir()
+	outside := t.TempDir()
+	marker := filepath.Join(outside, "keep")
+	if err := os.WriteFile(marker, []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vellum := filepath.Join(base, "vellum")
+	if err := os.Mkdir(vellum, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(vellum, "katex")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := materialiseKaTeXIn(base); err == nil {
+		t.Error("materialised assets through a linked cache directory")
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(marker) {
+		t.Fatalf("changed files outside the cache: %v, %v", entries, err)
 	}
 }
 
