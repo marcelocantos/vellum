@@ -91,7 +91,15 @@ $binary: $gosrc go.mod go.sum
     $runner make test-t3
     $runner make test-editor
 
-!gate: fmt vet test skip-census cli-contract windows journeys
+# Node characterisation of the viewer editor, the watch/reload and
+# task-toggle session, and deferred-fragment hydration. No browser.
+# Fake timers only, so the gate does not wait out the 15s watch backoff.
+# The Windows VM gate (go test) does not run this.
+!lifecycle:
+    $runner sh -c 'test -d editor/node_modules/jsdom || (cd editor && npm ci --no-audit --no-fund)'
+    $runner node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test --test-concurrency=1 scripts/viewer-lifecycle.mjs
+
+!gate: fmt vet test skip-census cli-contract windows journeys lifecycle
     @echo "gate green"
 
 # Standing-invariants hook for bullseye convergence. Dirty tree warns
