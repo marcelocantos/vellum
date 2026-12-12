@@ -5,6 +5,7 @@ package convert
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -294,24 +295,65 @@ func TestCorpus_ProvenanceIsUntainted(t *testing.T) {
 	}
 }
 
-// TestUnknownExtensionIsNotSilentlyMarkdown pins the .doc defect the
-// corpus surfaced: an unrecognised extension falls through
-// formatFromExt to "" and ingest defaults to Markdown, so binary
-// content is returned verbatim with a nil error.
+// rejectUnrecognisedBinary is the shipped outcome for an inferred legacy
+// .doc: an error that names it as an unrecognised binary. A nil error is
+// not that outcome, including when the returned text contains no NUL —
+// that is the regression that strips the zeros and hands the rest back.
+// Any other error is not it either; the old test treated every error as
+// the desired rejection and then returned.
+func rejectUnrecognisedBinary(res *Result, err error) error {
+	if err == nil {
+		n := 0
+		if res != nil {
+			n = len(res.Content)
+		}
+		return fmt.Errorf("legacy .doc returned nil error and %d bytes; want it rejected as an unrecognised binary", n)
+	}
+	if !strings.Contains(err.Error(), "not a recognised document format") {
+		return fmt.Errorf("err = %v, want the unrecognised-binary rejection", err)
+	}
+	return nil
+}
+
+// TestUnknownExtensionIsNotSilentlyMarkdown rejects a legacy .doc as an
+// unrecognised binary. formatFromExt has no .doc case, so an inferred
+// read would otherwise default to Markdown and return the bytes.
 func TestUnknownExtensionIsNotSilentlyMarkdown(t *testing.T) {
+	// NUL-free residue with a nil error is what the old assertion let
+	// through: it returned on any error, and failed a nil error only
+	// when a NUL survived.
+	if strings.ContainsRune("A", 0) {
+		t.Fatal("negative control setup: residue contains a NUL, so the old check would have failed it")
+	}
+	if err := rejectUnrecognisedBinary(&Result{Content: "A"}, nil); err == nil {
+		t.Fatal("negative control: NUL-free residue handed back with a nil error still counts as rejecting an unrecognised binary")
+	}
+	if err := rejectUnrecognisedBinary(nil, fmt.Errorf("pandoc: exit status 1")); err == nil {
+		t.Fatal("negative control: an unrelated error still counts as the unrecognised-binary rejection")
+	}
+
 	path := filepath.Join(corpusRoot, "visual", "visual.doc")
 	if _, err := os.Stat(path); err != nil {
-		t.Skipf("fixture absent: %v", err)
+		t.Fatalf("fixture absent: %v", err)
 	}
+	assertUnrecognisedBinary(t, path)
+
+	// No NUL in this file. "The fixture happens to contain a zero" cannot
+	// be what makes the rejection true.
+	note := filepath.Join(t.TempDir(), "note.doc")
+	if err := os.WriteFile(note, []byte{0xff, 0xfe, 'A'}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	assertUnrecognisedBinary(t, note)
+}
+
+func assertUnrecognisedBinary(t *testing.T, path string) {
+	t.Helper()
 	res, err := Run(context.Background(), &Request{
 		From: Endpoint{Media: MediaFile, Path: path},
 		To:   Endpoint{Media: MediaContent, Format: FormatMarkdown},
 	})
-	if err != nil {
-		return // Rejecting it outright is the desired behaviour.
-	}
-	if res != nil && strings.ContainsRune(res.Content, 0) {
-		t.Errorf("legacy .doc was read as Markdown: %d bytes of binary returned with a nil error; "+
-			"formatFromExt has no .doc case and ingest defaults to markdown", len(res.Content))
+	if err := rejectUnrecognisedBinary(res, err); err != nil {
+		t.Fatalf("%s: %v", path, err)
 	}
 }

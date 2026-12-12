@@ -4,7 +4,9 @@
 package importer
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,31 +61,56 @@ Body \b emphasis\b0  and \i slant\i0 .\par
 	}
 }
 
-func TestImportBytes_HTMLWithImageExtractsMedia(t *testing.T) {
-	testdeps.Need(t, "pandoc")
+func TestImportFile_HTMLWithImageExtractsMedia(t *testing.T) {
+	// The cited regression reports success when the HTML names an image
+	// that never lands on disk. The old body only required "Hi" and a
+	// MediaDir, which ImportFile creates before pandoc extracts anything.
 	cache := t.TempDir()
+	missing := filepath.Join(cache, "dot.png")
+	decoy := Result{
+		Markdown: "Hi\n\n![dot](" + missing + ")",
+		MediaDir: cache,
+		Assets:   []string{missing},
+	}
+	png := tinyPNG()
+	if err := htmlImageOnDisk(decoy, png); err == nil {
+		t.Fatal("negative control: an image named in the import but missing on disk still counts as extracted")
+	}
+	if !strings.Contains(decoy.Markdown, "Hi") || decoy.MediaDir == "" {
+		t.Fatal("negative control setup: the old check required only Hi and a media directory")
+	}
+	wrong := filepath.Join(cache, "other.png")
+	if err := os.WriteFile(wrong, []byte("not-the-named-png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	swapped := Result{
+		Markdown: "Hi\n\n![dot](" + wrong + ")",
+		MediaDir: cache,
+		Assets:   []string{wrong},
+	}
+	if err := htmlImageOnDisk(swapped, png); err == nil {
+		t.Fatal("negative control: a different file on disk still counts as the image the HTML named")
+	}
+
+	testdeps.Need(t, "pandoc")
 	t.Setenv("VELLUM_IMPORT_CACHE", cache)
 	work := t.TempDir()
-	// Valid 1x1 PNG
-	png := []byte{
-		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
-		0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
-		0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
-		0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x05, 0xfe, 0xd4, 0xef, 0x00, 0x00,
-		0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-	}
 	imgPath := filepath.Join(work, "dot.png")
 	if err := os.WriteFile(imgPath, png, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	sourceDir := t.TempDir()
+	// A same-named file beside the source must not change which image
+	// Pandoc finds through its existing working-directory lookup.
+	if err := os.WriteFile(filepath.Join(sourceDir, "dot.png"), []byte("source directory decoy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	html := []byte(`<p>Hi <img src="dot.png" alt="dot"/></p>`)
-	// Run from work so relative src resolves for pandoc html→…
-	// ImportBytes writes source into media dir; embed as data or use file import.
-	htmlFile := filepath.Join(work, "in.html")
+	htmlFile := filepath.Join(sourceDir, "in.html")
 	if err := os.WriteFile(htmlFile, html, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Chdir(work)
 	r, err := ImportFile(context.Background(), htmlFile, &Options{Format: "html"})
 	if err != nil {
 		t.Fatalf("ImportFile: %v", err)
@@ -91,20 +118,64 @@ func TestImportBytes_HTMLWithImageExtractsMedia(t *testing.T) {
 	if !strings.Contains(r.Markdown, "Hi") {
 		t.Fatalf("md=%q", r.Markdown)
 	}
-	// Media dir should exist; assets may be empty if pandoc skipped broken/tiny png.
-	if r.MediaDir == "" {
-		t.Fatal("expected MediaDir")
+	if err := htmlImageOnDisk(r, png); err != nil {
+		t.Fatal(err)
 	}
 }
 
+// htmlImageOnDisk is the shipped outcome for an HTML import that names
+// an image: that image's bytes are on disk, and the Markdown points at
+// them. A non-empty MediaDir is not that outcome — ImportFile creates
+// the directory before pandoc runs, even when the image never lands.
+func htmlImageOnDisk(r Result, png []byte) error {
+	if len(r.Assets) != 1 {
+		return fmt.Errorf("assets = %v, want the one png", r.Assets)
+	}
+	rel, err := filepath.Rel(r.MediaDir, r.Assets[0])
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		return fmt.Errorf("asset %s was not extracted under %s", r.Assets[0], r.MediaDir)
+	}
+	got, err := os.ReadFile(r.Assets[0])
+	if err != nil {
+		return fmt.Errorf("named image not on disk: %s: %v", r.Assets[0], err)
+	}
+	if !bytes.Equal(got, png) {
+		return fmt.Errorf("asset %s is not the image the HTML named (%d bytes)", r.Assets[0], len(got))
+	}
+	if !strings.Contains(r.Markdown, r.Assets[0]) {
+		return fmt.Errorf("markdown does not reference %s:\n%s", r.Assets[0], r.Markdown)
+	}
+	return nil
+}
+
+// pdfExtractedWords is the shipped outcome for a PDF import: the words
+// pdftotext pulled out of the document are in the Markdown. The heading
+// ImportPDF always writes ("PDF import") is not those words.
+func pdfExtractedWords(md string) error {
+	for _, want := range []string{"VellumPDF", "Hello PDF"} {
+		if !strings.Contains(md, want) {
+			return fmt.Errorf("extracted text missing %q: %s", want, md)
+		}
+	}
+	return nil
+}
+
 func TestImportPDF_Smoke(t *testing.T) {
+	// Heading, source line, and page image are written before any
+	// extracted text. The old check only required "PDF import", so this
+	// Markdown passed while the document's words were gone.
+	headingOnly := "# PDF import\n\nSource: `p.pdf`\n\n## Pages\n\n### Page 1\n\n![page 1](/tmp/page-1.png)\n\n"
+	if err := pdfExtractedWords(headingOnly); err == nil {
+		t.Fatal("negative control: heading-only Markdown still counts as the extracted document")
+	}
+	if !strings.Contains(headingOnly, "PDF import") {
+		t.Fatal("negative control setup: heading-only Markdown lost the heading the old check required")
+	}
+
 	testdeps.Need(t, PDFToPPMDep.Name, PDFToTextDep.Name)
 	if err := CheckPDFDeps(); err != nil {
 		t.Fatalf("PDF deps present on PATH but CheckPDFDeps failed: %v", err)
 	}
-	// Need a minimal PDF — generate via printf if weasyprint available,
-	// or skip. Try pandoc latex... simplest: use printf %PDF header won't work for pdftoppm.
-	// Create tiny PDF with ghostscript or python reportlab — use weasyprint html
 	testdeps.Need(t, "weasyprint")
 	t.Setenv("VELLUM_IMPORT_CACHE", t.TempDir())
 	dir := t.TempDir()
@@ -115,7 +186,7 @@ func TestImportPDF_Smoke(t *testing.T) {
 	}
 	cmd := exec.Command("weasyprint", html, pdf)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("weasyprint failed: %v %s", err, out)
+		t.Fatalf("weasyprint failed: %v %s", err, out)
 	}
 	r, err := ImportPDF(context.Background(), pdf, filepath.Join(dir, "media"))
 	if err != nil {
@@ -124,9 +195,8 @@ func TestImportPDF_Smoke(t *testing.T) {
 	if !strings.Contains(r.Markdown, "PDF import") {
 		t.Fatalf("md=%q", r.Markdown)
 	}
-	if !strings.Contains(r.Markdown, "VellumPDF") && !strings.Contains(r.Markdown, "Hello PDF") {
-		// text extract might still find something
-		t.Logf("md=%s", r.Markdown)
+	if err := pdfExtractedWords(r.Markdown); err != nil {
+		t.Fatal(err)
 	}
 	if len(r.Assets) == 0 {
 		t.Fatal("expected page image assets")
@@ -138,6 +208,17 @@ func TestImportPDF_Smoke(t *testing.T) {
 		if !strings.Contains(r.Markdown, a) {
 			t.Errorf("markdown missing absolute asset path %s", a)
 		}
+	}
+}
+
+func tinyPNG() []byte {
+	return []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+		0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+		0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+		0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x05, 0xfe, 0xd4, 0xef, 0x00, 0x00,
+		0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 	}
 }
 

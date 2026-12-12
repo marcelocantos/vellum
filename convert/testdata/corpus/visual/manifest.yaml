@@ -47,12 +47,10 @@ fixtures:
       lists: preserved
       tables: preserved
 
-# Excluded on purpose: visual.doc. pandoc cannot read legacy .doc at
-# all ("Pandoc can convert from DOCX, but not from DOC"), and vellum
-# currently mis-handles it — formatFromExt returns "" for .doc, ingest
-# defaults to markdown, and 19 KB of OLE2 binary comes back as content
-# with err=nil. Covered by TestUnknownExtensionIsNotSilentlyMarkdown
-# rather than by this manifest.
+# Excluded on purpose: visual.doc. pandoc cannot read legacy .doc
+# ("Pandoc can convert from DOCX, but not from DOC"). An inferred .doc
+# is rejected as an unrecognised binary; see
+# TestUnknownExtensionIsNotSilentlyMarkdown. It is not a corpus case.
 
 ground_truth:
   # Every string that must survive import, in any format.
