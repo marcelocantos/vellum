@@ -212,14 +212,12 @@ func RenderFragments(ctx context.Context, frags []Fragment) (map[string]Fragment
 		})
 	}
 
-	// Each diagram costs a full mmdc process, and mmdc drives Puppeteer,
-	// which launches a headless Chromium — so the cost is browser
-	// startup per diagram, not markup generation. Rendering them
-	// serially made document time linear in diagram count (measured
-	// 2026-08-07: 8 diagrams took 3536ms serially against 854ms
-	// concurrently, ~440ms apiece). Render concurrently, bounded by CPU
-	// count so a diagram-heavy document cannot spawn an unbounded pile
-	// of browsers.
+	// renderMermaid shares one confined Chromium and draws each diagram
+	// as a new page on it (🎯T111). Launching a browser per diagram is
+	// what ran the Mermaid tests past the package timeout under load.
+	// Calls still overlap up to the CPU count: the shared browser
+	// serialises the pages, and tests that replace renderMermaidFn still
+	// see concurrent calls.
 	mermaidOut := make([]FragmentResult, len(mermaid))
 	sem := make(chan struct{}, min(runtime.NumCPU(), len(mermaid)))
 	var wg sync.WaitGroup

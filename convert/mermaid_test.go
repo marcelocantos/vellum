@@ -489,28 +489,34 @@ func TestMermaidReplaceAll_OrderStableUnderConcurrency(t *testing.T) {
 // id, or each one's styles apply to the other.
 func TestRenderMermaid_EachSVGHasItsOwnID(t *testing.T) {
 	testdeps.Need(t, "mmdc", "node")
-	var svgs []string
-	for _, src := range []string{"graph TD\n  A --> B\n", "pie title Share\n  \"A\" : 3\n  \"B\" : 1\n"} {
-		svg, err := renderMermaid(context.Background(), src, MermaidSVG)
-		if err != nil {
-			t.Fatal(err)
-		}
-		id := mermaidSVGID(src)
-		if !strings.Contains(svg, `<svg id="`+id+`"`) {
-			t.Fatalf("SVG root does not carry %s:\n%.300s", id, svg)
-		}
-		if !strings.Contains(svg, "#"+id+"{") && !strings.Contains(svg, "#"+id+" ") {
-			t.Fatalf("stylesheet is not scoped to %s:\n%.600s", id, svg)
-		}
-		if strings.Contains(svg, "my-svg") {
-			t.Fatalf("mmdc's default id is still in the SVG:\n%.300s", svg)
-		}
-		svgs = append(svgs, svg)
-	}
-	if a, b := mermaidSVGID("graph TD\n  A --> B\n"), mermaidSVGID("pie title Share\n"); a == b {
+	flow := "graph TD\n  A[FlowLabel] --> B\n"
+	pie := "pie title PieLabel\n  \"A\" : 3\n  \"B\" : 1\n"
+	if a, b := mermaidSVGID(flow), mermaidSVGID(pie); a == b {
 		t.Fatalf("different sources share the id %s", a)
 	}
-	if strings.Contains(svgs[1], mermaidSVGID("graph TD\n  A --> B\n")) {
-		t.Fatal("the second diagram names the first one's id")
+	for _, diagram := range []struct {
+		src, label, otherSrc, otherLabel string
+	}{
+		{flow, "FlowLabel", pie, "PieLabel"},
+		{pie, "PieLabel", flow, "FlowLabel"},
+	} {
+		t.Run(diagram.label, func(t *testing.T) {
+			t.Parallel()
+			svg, err := renderMermaid(context.Background(), diagram.src, MermaidSVG)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := mermaidSVGID(diagram.src)
+			if !strings.Contains(svg, `<svg id="`+id+`"`) {
+				t.Fatalf("SVG root does not carry %s:\n%.300s", id, svg)
+			}
+			if !strings.Contains(svg, "#"+id+"{") && !strings.Contains(svg, "#"+id+" ") {
+				t.Fatalf("stylesheet is not scoped to %s:\n%.600s", id, svg)
+			}
+			if !strings.Contains(svg, diagram.label) || strings.Contains(svg, diagram.otherLabel) ||
+				strings.Contains(svg, mermaidSVGID(diagram.otherSrc)) || strings.Contains(svg, "my-svg") {
+				t.Fatal("SVG did not contain its own diagram exclusively")
+			}
+		})
 	}
 }

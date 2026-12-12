@@ -14,6 +14,22 @@ import * as nodeModule from "node:module";
 // so vellum refuses its output instead of trusting it.
 const confinedToken = process.env.VELLUM_MMDC_CONFINED_TOKEN;
 delete process.env.VELLUM_MMDC_CONFINED_TOKEN;
+// Set only when this hook rewrote both mermaid-cli modules. A planted
+// mmdc can set the globals below; it cannot see this closure, so the
+// reused browser reports the token only after a real rewrite.
+let sawInterceptRewrite = false;
+let sawLaunchRewrite = false;
+globalThis.__vellumMermaidConfirm = () => {
+  if (
+    confinedToken &&
+    sawInterceptRewrite &&
+    sawLaunchRewrite &&
+    globalThis.__vellumMermaidLaunchedConfined
+  ) {
+    return confinedToken;
+  }
+  return "";
+};
 process.on("exit", () => {
   if (confinedToken && globalThis.__vellumMermaidLaunchedConfined) {
     writeSync(2, `\n${confinedToken}\n`);
@@ -107,6 +123,7 @@ function load(url, context, nextLoad) {
       source =
         "globalThis.__vellumMermaidConfined = true;\n" +
         source.replace(continueLine, confinedContinue);
+      sawInterceptRewrite = true;
     }
     if (url.includes("/@mermaid-js/mermaid-cli/src/index.js")) {
       if (!source.includes(beforeGoto) || !source.includes(beforeListen)) {
@@ -117,6 +134,25 @@ function load(url, context, nextLoad) {
       }
       source = source.replace(beforeGoto, afterGoto).replace(beforeListen, afterListen);
       source = source.split(launchLine).join(confinedLaunch);
+      // One browser for every diagram. puppeteer.launch is the cost that
+      // blows the package timeout under load (🎯T111); a new page on this
+      // browser still goes through the confined navigation above.
+      source += `
+export async function vellumReuseBrowser() {
+  if (!globalThis.__vellumMermaidConfined) {
+    throw new Error("vellum: mermaid renderer is not confined");
+  }
+  if (!globalThis.__vellumMermaidBrowser) {
+    // Chromium exits when the DevTools pipe closes, even if Node is killed
+    // before Puppeteer can close the browser itself.
+    const browser = await puppeteer.launch({ headless: "shell", pipe: true });
+    globalThis.__vellumMermaidLaunchedConfined = true;
+    globalThis.__vellumMermaidBrowser = browser;
+  }
+  return globalThis.__vellumMermaidBrowser;
+}
+`;
+      sawLaunchRewrite = true;
     }
     return { ...result, source };
   };

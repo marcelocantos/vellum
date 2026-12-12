@@ -5,7 +5,6 @@ package convert
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
@@ -25,6 +24,9 @@ import (
 
 //go:embed mmdchook.mjs
 var mermaidConfineHook string
+
+//go:embed mmdcreuse.mjs
+var mermaidReuseWorker string
 
 // Mermaid image output formats for mmdc.
 //
@@ -126,67 +128,16 @@ func htmlEscapeText(s string) string {
 
 func renderMermaid(ctx context.Context, src string, format string) (string, error) {
 	format = resolveMermaidFormat(format)
-
-	// Write mermaid source to a temp file.
-	inFile, err := os.CreateTemp("", "vellum-mmd-*.mmd")
+	// PNG at 2× for print sharpness; SVG is vector and names its own id.
+	// One confined Chromium serves every call in this process (🎯T111).
+	svgID := ""
+	if format != MermaidPNG {
+		svgID = mermaidSVGID(src)
+	}
+	data, err := sharedMermaid.render(ctx, src, format, svgID)
 	if err != nil {
 		return "", err
 	}
-	defer os.Remove(inFile.Name())
-
-	if _, err := inFile.WriteString(src); err != nil {
-		inFile.Close()
-		return "", err
-	}
-	inFile.Close()
-
-	ext := format
-	outFile, err := os.CreateTemp("", "vellum-mmd-*."+ext)
-	if err != nil {
-		return "", err
-	}
-	outFile.Close()
-	defer os.Remove(outFile.Name())
-
-	args := []string{
-		"-i", inFile.Name(),
-		"-o", outFile.Name(),
-		"-e", format,
-		"--quiet",
-	}
-	// PNG at 2× for print sharpness; SVG is vector (no raster scale).
-	if format == MermaidPNG {
-		args = append(args, "-s", "2")
-	} else {
-		args = append(args, "--svgId", mermaidSVGID(src))
-	}
-
-	cmd, err := mmdcCommand(ctx, args)
-	if err != nil {
-		return "", err
-	}
-	// The confine hook writes this token to stderr at exit only when it
-	// rewrote mermaid-cli and launched the browser confined. Without it the
-	// render ran unconfined, whatever mmdc's exit status says.
-	var tokenBytes [16]byte
-	if _, err := rand.Read(tokenBytes[:]); err != nil {
-		return "", fmt.Errorf("mmdc: confine token: %w", err)
-	}
-	token := "vellum-mmdc-confined-" + hex.EncodeToString(tokenBytes[:])
-	cmd.Env = append(os.Environ(), "VELLUM_MMDC_CONFINED_TOKEN="+token)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("mmdc: %w: %s", err, string(out))
-	}
-	if !strings.Contains(string(out), token) {
-		return "", fmt.Errorf("mmdc: renderer not confined (the confine hook did not recognise this mermaid-cli); refusing its output: %s", string(out))
-	}
-
-	data, err := os.ReadFile(outFile.Name())
-	if err != nil {
-		return "", fmt.Errorf("reading mmdc output: %w", err)
-	}
-
 	if format == MermaidSVG {
 		return embedMermaidSVG(data), nil
 	}
@@ -313,20 +264,29 @@ func nodeFromShebang(line string) (string, bool) {
 // The name is the hash, so a changed hook is a different file and a
 // concurrent writer that loses the rename still finds the same bytes.
 func mermaidConfineHookPath() (string, error) {
-	sum := sha256.Sum256([]byte(mermaidConfineHook))
-	dst := filepath.Join(os.TempDir(), "vellum-mmdc-confine-"+hex.EncodeToString(sum[:])+".mjs")
-	// A predictable name in the temp directory can be planted. Use the
-	// file only when its bytes are the hook we embed.
-	if b, err := os.ReadFile(dst); err == nil && string(b) == mermaidConfineHook {
+	return hashedTempScript("vellum-mmdc-confine-", mermaidConfineHook)
+}
+
+func mermaidReuseWorkerPath() (string, error) {
+	return hashedTempScript("vellum-mmdc-reuse-", mermaidReuseWorker)
+}
+
+// hashedTempScript writes content to a temp path named by its hash.
+// A predictable name in the temp directory can be planted. Use the file
+// only when its bytes are the script we embed.
+func hashedTempScript(prefix, content string) (string, error) {
+	sum := sha256.Sum256([]byte(content))
+	dst := filepath.Join(os.TempDir(), prefix+hex.EncodeToString(sum[:])+".mjs")
+	if b, err := os.ReadFile(dst); err == nil && string(b) == content {
 		return dst, nil
 	}
 	_ = os.Remove(dst)
-	tmp, err := os.CreateTemp(os.TempDir(), "vellum-mmdc-confine-*.mjs")
+	tmp, err := os.CreateTemp(os.TempDir(), prefix+"*.mjs")
 	if err != nil {
 		return "", err
 	}
 	tmpName := tmp.Name()
-	if _, err := tmp.WriteString(mermaidConfineHook); err != nil {
+	if _, err := tmp.WriteString(content); err != nil {
 		tmp.Close()
 		os.Remove(tmpName)
 		return "", err
@@ -341,10 +301,10 @@ func mermaidConfineHookPath() (string, error) {
 	}
 	if err := os.Rename(tmpName, dst); err != nil {
 		os.Remove(tmpName)
-		if b, readErr := os.ReadFile(dst); readErr == nil && string(b) == mermaidConfineHook {
+		if b, readErr := os.ReadFile(dst); readErr == nil && string(b) == content {
 			return dst, nil
 		}
-		return "", fmt.Errorf("installing confine hook: %w", err)
+		return "", fmt.Errorf("installing %s: %w", prefix, err)
 	}
 	return dst, nil
 }

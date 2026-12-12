@@ -78,6 +78,9 @@ func TestMmdcCommand_ImportsTheConfineHook(t *testing.T) {
 	if !bytes.Contains(hook, []byte("registerHooks")) || !bytes.Contains(hook, []byte("request.respond")) {
 		t.Fatal("hook file is not the confine hook")
 	}
+	if !bytes.Contains(hook, []byte("vellumReuseBrowser")) || !bytes.Contains(hook, []byte("__vellumMermaidConfirm")) {
+		t.Fatal("hook file does not keep one confined browser for later diagrams")
+	}
 }
 
 // TestMermaid_RefusesARenderTheHookDidNotConfine: the hook rewrites
@@ -119,6 +122,23 @@ fs.writeFileSync(o, o.endsWith(".svg") ? "<svg xmlns='http://www.w3.org/2000/svg
 		if !strings.Contains(err.Error(), "not confined") {
 			t.Fatalf("%s: err = %v, want a refusal naming the renderer as not confined", format, err)
 		}
+	}
+}
+
+func TestMermaid_RejectsWrongLaunchToken(t *testing.T) {
+	testdeps.Need(t, "mmdc", "node")
+	worker := mermaidReuseWorker
+	t.Cleanup(func() { mermaidReuseWorker = worker })
+	mermaidReuseWorker = strings.Replace(worker, "{ ready: true, token }", "{ ready: true, token: 'wrong' }", 1)
+	if mermaidReuseWorker == worker {
+		t.Fatal("could not replace the worker's launch response")
+	}
+
+	var session mermaidSession
+	t.Cleanup(session.killLocked)
+	_, err := session.render(confineCtx(t), "flowchart TD\n  A --> B\n", MermaidSVG, "")
+	if err == nil || !strings.Contains(err.Error(), "confine token mismatch") {
+		t.Fatalf("render error = %v, want a confine token mismatch", err)
 	}
 }
 
