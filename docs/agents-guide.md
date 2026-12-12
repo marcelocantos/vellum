@@ -224,10 +224,11 @@ preserved. Pandoc ignores CSS.
 via Poppler (`pdftoppm` page PNGs + `pdftotext`). Media is written under
 `os.UserCacheDir()/vellum/import` (`~/Library/Caches/vellum/import` on
 macOS, `%LocalAppData%\vellum\import` on Windows), or under
-`VELLUM_IMPORT_CACHE` when that variable is set. Entries older than 7
-days are dropped, then the remainder is capped at 200 MiB. Markdown
-image links are rewritten to **absolute paths**. The result
-includes `media_dir` and `assets`. Requires `pandoc` (office formats)
+`VELLUM_IMPORT_CACHE` when that variable is set. When an import opens a
+bundle, the cache tries to remove other bundles unused for more than 7
+days, then evicts the oldest remaining bundles to reach 200 MiB. The
+current bundle is kept. Markdown image links are rewritten to **absolute
+paths**. The result includes `media_dir` and `assets`. Requires `pandoc` (office formats)
 and `poppler` (PDF) on PATH when those paths are used.
 
 **Disallowed (intractable):** `to.media` of `content` or `clipboard`
@@ -451,9 +452,10 @@ already work with files and `convert`.
   last line of a write's answer or of a 409 (`stamp <stamp>`).
   **T3 Code.** `serve-view` also runs a loopback listener for the plugin
   build of T3 Code (the view port plus one on macOS, off elsewhere;
-  `--t3-addr` / `VELLUM_T3_ADDR`, `off` to disable) and advertises it in
+  `--t3-addr` / `VELLUM_T3_ADDR`, `off` to disable). While the listener runs,
+  its advertisement is written in
   `$XDG_DATA_HOME/t3code/plugins` when that variable is an absolute path,
-  otherwise `~/.local/share/t3code/plugins`, while it runs. Once the user enables
+  otherwise `~/.local/share/t3code/plugins`. Once the user enables
   **Vellum** in T3's Settings → Plugins, a Markdown file link clicked at
   this machine opens in the browser (the view listener), and one clicked
   on any other T3 client opens as a card showing the document, with edit
@@ -555,9 +557,10 @@ layouts and theme the output inherits.
 
 | `template` value | Meaning |
 |------------------|---------|
-| omitted / `"default"` | Installed pandoc's default deck |
+| omitted | The value in `config.yaml` if configured, otherwise the installed pandoc's default deck |
+| `"default"` | Installed pandoc's default deck |
 | `/abs/path/brand.pptx` | That file (a `.pptx` or `.potx`) |
-| `brand` | `~/.config/vellum/templates/brand.pptx` (`$XDG_CONFIG_HOME/vellum/templates` when set; `%APPDATA%\vellum\templates` on Windows) |
+| `brand` | `brand.pptx`, then `brand.potx`, in the config directory's `templates` subdirectory |
 
 Per-call `template` outranks `template:` in the user's `config.yaml`,
 which outranks pandoc's default. A missing template is a hard error that
@@ -574,8 +577,10 @@ message rather than handed to pandoc.
 `convert` accepts an optional `style` object.
 CSS-valued fields take any valid CSS for their property; booleans take
 true/false. Empty fields fall through to the user's config file
-(`$XDG_CONFIG_HOME/vellum/config.yaml` when set, otherwise `%APPDATA%\vellum\config.yaml` on Windows and `~/.config/vellum/config.yaml` elsewhere),
-which in turn falls through to vellum's built-in defaults.
+`config.yaml`. The config directory is `$XDG_CONFIG_HOME/vellum` when set,
+otherwise `%APPDATA%\vellum` when available on Windows, with
+`~/.config/vellum` as the fallback. Settings absent from `config.yaml`
+fall through to vellum's built-in defaults.
 
 Fields:
 

@@ -3,8 +3,7 @@
 
 // Package config loads user configuration for vellum from a YAML file.
 //
-// The file is expected at $XDG_CONFIG_HOME/vellum/config.yaml when
-// XDG_CONFIG_HOME is set, otherwise $HOME/.config/vellum/config.yaml.
+// Path resolves config.yaml in the per-user configuration directory.
 // A missing file is not an error; Load returns an empty Config.
 package config
 
@@ -28,8 +27,8 @@ type Config struct {
 	// resolves to convert.DefaultBackend (WeasyPrint).
 	Backend string `yaml:"backend,omitempty"`
 	// Template names the default PowerPoint reference deck for pptx
-	// output: a path to a .pptx file, a bare name under
-	// ~/.config/vellum/templates/, or empty for pandoc's default deck.
+	// output. It takes a .pptx or .potx path, a bare name in the config
+	// directory's templates folder, or empty for pandoc's default deck.
 	Template string `yaml:"template,omitempty"`
 	// Style holds default style overrides applied to every conversion.
 	Style *convert.Style `yaml:"style,omitempty"`
@@ -76,9 +75,9 @@ func (c *Config) ViewerFolders() ([]string, error) {
 	return out, nil
 }
 
-// Path returns the resolved config file path. Honors XDG_CONFIG_HOME and
-// falls back to ~/.config/vellum/config.yaml (%APPDATA%\vellum\config.yaml
-// on Windows).
+// Path returns config.yaml under $XDG_CONFIG_HOME/vellum when set,
+// otherwise under %APPDATA%\vellum when available on Windows, with
+// ~/.config/vellum as the fallback.
 func Path() (string, error) {
 	dir, err := xdg.ConfigDir()
 	if err != nil {

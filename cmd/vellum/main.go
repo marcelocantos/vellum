@@ -473,10 +473,10 @@ streamable HTTP MCP at /mcp. Binds loopback only — default
 A second loopback listener serves T3 Code, which shows a Markdown file
 link clicked in a chat as a card with the document in it. It defaults to
 the view port plus one on macOS and is off elsewhere (--t3-addr or
-VELLUM_T3_ADDR sets it; "off" disables it). While the daemon runs it is
-advertised to T3 in $XDG_DATA_HOME/t3code/plugins when that variable
-is an absolute path, otherwise ~/.local/share/t3code/plugins. Enable it once in
-T3 Code under Settings → Plugins.
+VELLUM_T3_ADDR sets it; "off" disables it). While the T3 listener runs,
+the daemon advertises it in $XDG_DATA_HOME/t3code/plugins when that
+variable is an absolute path, otherwise ~/.local/share/t3code/plugins.
+Enable it once in T3 Code under Settings → Plugins.
 
 The server serves only folders a Markdown document was opened from
 (vellum view, a typed URL, open <url>). To serve folders from the
@@ -730,11 +730,12 @@ Options:
   --to-format <fmt>   Sink format override (markdown, html, pdf, rtf, pptx, …)
   -o <path>           Output path (file / file_reference sinks)
   --backend <name>    PDF backend: weasyprint (default) or prince
-  --template <t>      PowerPoint reference deck for pptx output: a .pptx
-                      path, a bare name under ~/.config/vellum/templates/
-                      ($XDG_CONFIG_HOME/vellum/templates when set, or
-                      %APPDATA%\vellum\templates on Windows),
-                      or "default" (the installed pandoc's deck)
+  --template <t>      PowerPoint reference deck for pptx output. Takes a .pptx
+                      or .potx path, a bare name in the config directory's
+                      templates folder, or "default" for the installed pandoc's
+                      deck. The config directory is $XDG_CONFIG_HOME/vellum when
+                      set, otherwise %APPDATA%\vellum when available on Windows,
+                      with ~/.config/vellum as the fallback.
   --help              Show this help
 
 Examples:

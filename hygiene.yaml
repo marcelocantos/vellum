@@ -70,9 +70,10 @@ items:
   - id: correctness.skip-census
     dim: correctness
     desc: >-
-      Skip census under VELLUM_REQUIRE_DEPS=1 counts --- SKIP lines against
-      the line before each marker, which must contain pasteboard. Go prints
-      the reason after the marker, so the comparison sees the test name.
+      Skip census under VELLUM_REQUIRE_DEPS=1 compares the number of --- SKIP
+      lines with the number of lines containing pasteboard in the markers
+      and their preceding lines. A match can come from a skip reason, a
+      test name, or another log line in that window.
     state: enforced
     cadence: continuous
     enforce: blocking

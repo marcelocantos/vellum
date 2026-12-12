@@ -20,8 +20,8 @@ import (
 const appDir = "vellum"
 
 // ConfigDir returns $XDG_CONFIG_HOME/vellum when XDG_CONFIG_HOME is
-// set, otherwise %APPDATA%\vellum on Windows and $HOME/.config/vellum
-// elsewhere. It does not create the directory.
+// set, otherwise %APPDATA%\vellum when available on Windows, with
+// $HOME/.config/vellum as the fallback. It does not create the directory.
 func ConfigDir() (string, error) {
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
 		return filepath.Join(xdg, appDir), nil

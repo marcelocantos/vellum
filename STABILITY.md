@@ -38,7 +38,7 @@ Package paths are under `github.com/marcelocantos/vellum/…`.
 - `type Options struct { CSS string; HeadExtra string; KaTeXCSSHref string; Style *Style; Backend string; MermaidFormat string; Template string; Defer bool; SourceLines bool; Sanitize bool }` — **needs review** (`Sanitize` passes the document's HTML through an allow-list sanitiser (`internal/safehtml`) and scrubs rendered fragments; the view server sets it; `SourceLines` tags rendered blocks with `SourceLineAttr` / `SourceEndAttr` for the viewer's scroll mapping; `MermaidFormat` is `MermaidSVG` default or `MermaidPNG`; PDF sinks force PNG; `Template` selects the pptx reference deck, added in v0.25.0; `KaTeXCSSHref` overrides where a math document links KaTeX's stylesheet, added in v0.26.0 — empty links the copy `KaTeXAssetDir` lays out)
 - `func ScrubFragments(results map[string]FragmentResult) map[string]FragmentResult` — **needs review** (strips script, event handlers and script URLs from rendered KaTeX/Mermaid fragments; the viewer applies it to everything it serves or copies)
 - `func KaTeXAssetDir() (string, error)` — **needs review** (added in v0.26.0; the directory under `os.UserCacheDir()/vellum/katex/<version>/` holding vellum's copy of the KaTeX stylesheet and fonts, written on first use)
-- `const TemplateDefault` / `func TemplatesDir() (string, error)` — **needs review** (added in v0.25.0; `"default"` names pandoc's default deck; bare template names resolve under `$XDG_CONFIG_HOME/vellum/templates` when set, otherwise `%APPDATA%\vellum\templates` on Windows and `~/.config/vellum/templates` elsewhere)
+- `const TemplateDefault` / `func TemplatesDir() (string, error)` — **needs review** (added in v0.25.0. `"default"` selects the installed pandoc's deck. Bare template names resolve in the `templates` subdirectory of `$XDG_CONFIG_HOME/vellum` when set, otherwise `%APPDATA%\vellum` when available on Windows, with `~/.config/vellum` as the fallback.)
 - `const MermaidSVG, MermaidPNG` — **needs review**
 - `type Style struct { ... }` — **needs review** (14-field customisation surface; `toc` added in 🎯T38; field set likely to grow before 1.0)
 - `type Backend interface` — **needs review** (added in v0.4.0; the surface is small but extension shape may evolve)
@@ -178,7 +178,7 @@ Binary: `vellum`.
 | `--output=<path>`| Same as `-o` (inline form)                          | stable    |
 | `--backend <name>` | Renderer: `weasyprint` (default) or `prince` (added in v0.4.0) | needs review |
 | `--backend=<name>` | Same as `--backend <name>` (inline form)          | needs review |
-| `--template <t>` | PowerPoint reference deck for `.pptx` output: a `.pptx`/`.potx` path, a bare name under `~/.config/vellum/templates/` (`$XDG_CONFIG_HOME/vellum/templates` when set, `%APPDATA%\vellum\templates` on Windows), or `default` (the installed pandoc's deck; added in v0.25.0) | needs review |
+| `--template <t>` | PowerPoint reference deck for `.pptx` output. Takes a `.pptx` or `.potx` path, a bare name under `TemplatesDir()`, or `default` for the installed pandoc's deck (added in v0.25.0). | needs review |
 | `--template=<t>` | Same as `--template <t>` (inline form)              | needs review |
 
 **Subcommands**
