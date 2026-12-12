@@ -42,6 +42,8 @@ func run() error {
 		switch args[0] {
 		case "convert":
 			return runConvert(args[1:])
+		case "publish":
+			return runPublish(args[1:])
 		case "import":
 			return runImport(args[1:])
 		case "view":
@@ -124,7 +126,7 @@ func run() error {
 			// fall through to the unknown-flag branch.
 			positional = append(positional, a)
 		case strings.HasPrefix(a, "-"):
-			return fmt.Errorf("unknown flag: %s", a)
+			return unknownPublishFlag(a)
 		default:
 			positional = append(positional, a)
 		}
@@ -547,6 +549,10 @@ func runConvert(args []string) error {
 		output     string
 		backend    string
 		template   string
+		space      string
+		page       string
+		parent     string
+		title      string
 		positional []string
 	)
 	for i := 0; i < len(args); i++ {
@@ -612,10 +618,33 @@ func runConvert(args []string) error {
 			template = args[i]
 		case strings.HasPrefix(a, "--template="):
 			template = a[len("--template="):]
+		case a == "--space" || a == "--page" || a == "--parent" || a == "--title":
+			if i+1 >= len(args) {
+				return fmt.Errorf("%s requires an argument", a)
+			}
+			i++
+			switch a {
+			case "--space":
+				space = args[i]
+			case "--page":
+				page = args[i]
+			case "--parent":
+				parent = args[i]
+			case "--title":
+				title = args[i]
+			}
+		case strings.HasPrefix(a, "--space="):
+			space = a[len("--space="):]
+		case strings.HasPrefix(a, "--page="):
+			page = a[len("--page="):]
+		case strings.HasPrefix(a, "--parent="):
+			parent = a[len("--parent="):]
+		case strings.HasPrefix(a, "--title="):
+			title = a[len("--title="):]
 		case a == "-":
 			positional = append(positional, a)
 		case strings.HasPrefix(a, "-"):
-			return fmt.Errorf("unknown flag for convert: %s", a)
+			return unknownConvertFlag(a)
 		default:
 			positional = append(positional, a)
 		}
@@ -634,11 +663,15 @@ func runConvert(args []string) error {
 		return err
 	}
 	req := &convert.Request{
-		From:     convert.Endpoint{Media: convert.Media(fromMedia), Format: fromFmt},
-		To:       convert.Endpoint{Media: convert.Media(toMedia), Format: toFmt, Path: output},
-		Style:    cfg.Style,
-		Backend:  effectiveBackend(backend, cfg.Backend),
-		Template: effectiveTemplate(template, cfg.Template),
+		From:             convert.Endpoint{Media: convert.Media(fromMedia), Format: fromFmt},
+		To:               convert.Endpoint{Media: convert.Media(toMedia), Format: toFmt, Path: output},
+		Style:            cfg.Style,
+		Backend:          effectiveBackend(backend, cfg.Backend),
+		Template:         effectiveTemplate(template, cfg.Template),
+		ConfluenceSpace:  space,
+		ConfluencePage:   page,
+		ConfluenceParent: parent,
+		ConfluenceTitle:  title,
 	}
 
 	switch convert.Media(fromMedia) {
@@ -721,7 +754,7 @@ func printRunResult(res *convert.Result) error {
 func printConvertUsage() {
 	fmt.Print(`Usage: vellum convert --from <media> --to <media> [path|-] [options]
 
-Media-orthogonal conversion. Media: file | content | clipboard | file_reference.
+Media-orthogonal conversion. Media: file | content | clipboard | file_reference | confluence.
 
 Options:
   --from <media>      Source medium (required)
@@ -749,6 +782,7 @@ Examples:
   vellum convert --from file --to content notes.docx
   vellum convert --from file --to file_reference report.md -o report.pdf
   vellum convert --from file_reference --to content
+  vellum convert --from file --to confluence --space SD notes.md
 
 Shorthand (also available):
   vellum report.md                  → --from file --to file
@@ -881,6 +915,7 @@ Requires pandoc on PATH (https://pandoc.org/).
 func printUsage() {
 	fmt.Print(osText(`Usage: vellum [options] <input.md...>
        vellum convert --from <media> --to <media> [path|-]
+       vellum publish [--space KEY] <file.md>
        vellum --mcp
        vellum import [options] <file>
        vellum view [options] <file.md>
@@ -907,6 +942,9 @@ Options:
 Subcommands:
   convert             Media-orthogonal conversion (--from / --to). See
                       "vellum convert --help".
+  publish             Publish a Markdown file to a Confluence page. See
+                      "vellum publish --help". The API token is read from
+                      the OS keychain.
   import              Alias: rich-text → Markdown. See "vellum import --help".
   view                Open Markdown via the localhost view server
                       (HTML default; --pdf for PDF). See "vellum view --help".

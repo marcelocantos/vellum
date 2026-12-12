@@ -7,7 +7,9 @@
 // The conversion is pure: no network, no Confluence credentials, and no
 // mmdc rendering. Mermaid fences become extension nodes that preserve
 // source for a Confluence Mermaid macro; media edges follow an explicit
-// ImagePolicy (never silent link demotion).
+// ImagePolicy (never silent link demotion). ImagePolicyFile records a
+// relative PNG, JPEG, or SVG as a media id prefixed with LocalFilePrefix
+// so a publisher can upload it; this package still does not read files.
 //
 // # Declared residue
 //

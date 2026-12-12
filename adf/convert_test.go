@@ -448,3 +448,29 @@ func TestConvert_ADFCodeSentinelDoesNotDuplicate(t *testing.T) {
 		}
 	}
 }
+
+func TestConvert_ImagePolicyFile_LocalAndRemote(t *testing.T) {
+	md := "![shot](images/a.png)\n\n![photo](b.JPEG)\n\n![diagram](c.svg)\n\n![web](https://example.com/a.png)\n"
+	doc, err := adf.Convert(md, &adf.ConvertArgs{ImagePolicy: adf.ImagePolicyFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(doc)
+	s := string(raw)
+	for _, id := range []string{
+		adf.LocalFilePrefix + "images/a.png",
+		adf.LocalFilePrefix + "b.JPEG",
+		adf.LocalFilePrefix + "c.svg",
+	} {
+		if !strings.Contains(s, id) {
+			t.Errorf("missing %s in %s", id, s)
+		}
+	}
+	if !strings.Contains(s, `"type":"external"`) || !strings.Contains(s, "https://example.com/a.png") {
+		t.Fatalf("remote image should stay external: %s", s)
+	}
+
+	if _, err := adf.Convert("![x](notes.txt)\n", &adf.ConvertArgs{ImagePolicy: adf.ImagePolicyFile}); err == nil || !strings.Contains(err.Error(), "notes.txt") {
+		t.Fatalf("text file should fail naming the path, got %v", err)
+	}
+}

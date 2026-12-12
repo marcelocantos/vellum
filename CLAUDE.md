@@ -14,7 +14,7 @@ Go binary with two modes:
 
 ```
 from media → normalise (pandoc import and/or math/mermaid preprocessors + goldmark HTML)
-  → to media (file / content / clipboard rich / file_reference)
+  → to media (file / content / clipboard rich / file_reference / confluence)
 ```
 
 Markdown → PDF path still: source preprocessors → goldmark → HTML template → WeasyPrint/Prince.
@@ -29,7 +29,8 @@ Markdown → pptx path: Mermaid preprocessor (PNG, inlined as images) → pandoc
 | `convert/` | Markdown → HTML/PDF pipeline; unified `Run` router; Backend interface. Math and Mermaid are source preprocessors (`convert/katex.go`, `convert/mermaid.go`), not goldmark extensions. `convert/pptx.go` is the pandoc-backed PowerPoint sink and template resolution. |
 | `clipboard/` | Rich clipboard + file references. macOS: NSPasteboard via cgo, `Write` tries AppKit then pandoc HTML→RTF. Windows: pure-Go user32 (`clipboard_windows.go`): CF_HTML + RTF (pandoc) + Unicode text, PDF read, CF_HDROP file lists. |
 | `importer/` | Rich-text → Markdown via pandoc; PDF via Poppler |
-| `adf/` | Markdown → Confluence ADF (library only; not a `convert.Run` sink) |
+| `adf/` | Markdown → Confluence ADF. Library: no network. `ImagePolicyFile` records a local PNG, JPEG, or SVG for the publisher. |
+| `confluence/` | Publish a Markdown file to a Confluence Cloud page (`vellum publish`, and `convert` to media `confluence`). REST v2 for pages, v1 for attachment upload. Page id in front matter. Credential in the OS keychain. |
 | `internal/pandoc/` | pandoc export helpers: HTML → RTF/plain (clipboard fallback) and Markdown → file (pptx); not a public API |
 | `internal/mdmath/` | Finds `$…$` / `$$…$$` math outside code, with code located by a goldmark parse (CommonMark fences, indented blocks, code spans); used by `convert` (KaTeX placeholders) and `adf` (latex fences). |
 | `internal/safehtml/` | Allow-list HTML sanitiser (x/net/html parse → filter → render) for the viewer: `Document` for a document's own HTML, `Rendered` scrubs KaTeX/Mermaid fragments. The viewer pairs it with a nonce CSP (`viewer/csp.go`). |

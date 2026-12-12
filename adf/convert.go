@@ -25,7 +25,7 @@ func Convert(markdown string, args *ConvertArgs) (*Document, error) {
 		args = &ConvertArgs{}
 	}
 	switch args.imagePolicy() {
-	case ImagePolicyExternal, ImagePolicyLink, ImagePolicyFail:
+	case ImagePolicyExternal, ImagePolicyLink, ImagePolicyFail, ImagePolicyFile:
 	default:
 		return nil, fmt.Errorf("adf: unknown ImagePolicy %q", args.ImagePolicy)
 	}
@@ -569,6 +569,20 @@ func (c *converter) image(n *ast.Image, marks markStack) ([]Node, error) {
 		}
 		return []Node{externalMedia(dest, alt)}, nil
 
+	case ImagePolicyFile:
+		if isHTTPURL(dest) {
+			return []Node{externalMedia(dest, alt)}, nil
+		}
+		if strings.Contains(dest, "://") || strings.HasPrefix(dest, "//") || strings.HasPrefix(dest, "data:") {
+			return nil, fmt.Errorf("adf: image %q is not a local PNG, JPEG, or SVG and not an http(s) URL", dest)
+		}
+		switch strings.ToLower(path.Ext(dest)) {
+		case ".png", ".jpg", ".jpeg", ".svg":
+			return []Node{localFileMedia(dest, alt)}, nil
+		default:
+			return nil, fmt.Errorf("adf: image %q must be PNG, JPEG, or SVG to upload", dest)
+		}
+
 	default:
 		return nil, fmt.Errorf("adf: unknown ImagePolicy %q", policy)
 	}
@@ -582,6 +596,25 @@ func (c *converter) imageAlt(n *ast.Image) string {
 		}
 	}
 	return b.String()
+}
+
+func localFileMedia(dest, alt string) Node {
+	media := Node{
+		Type: "media",
+		Attrs: map[string]any{
+			"type":       "file",
+			"id":         LocalFilePrefix + dest,
+			"collection": "",
+		},
+	}
+	if alt != "" {
+		media.Attrs["alt"] = alt
+	}
+	return Node{
+		Type:    "mediaSingle",
+		Attrs:   map[string]any{"layout": "center"},
+		Content: []Node{media},
+	}
 }
 
 func externalMedia(href, alt string) Node {

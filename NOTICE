@@ -54,6 +54,15 @@ dependencies.
   https://github.com/yuin/goldmark-highlighting/blob/37449abec8cc/LICENSE
 - **github.com/yuin/goldmark-meta** v1.1.0 —
   https://github.com/yuin/goldmark-meta/blob/v1.1.0/LICENSE
+- **github.com/zalando/go-keyring** v0.2.6 —
+  https://github.com/zalando/go-keyring/blob/v0.2.6/LICENSE
+  (OS keychain for the Confluence API token; macOS shells out to `security`)
+- **al.essio.dev/pkg/shellescape** v1.5.1 —
+  https://github.com/alessio/shellescape/blob/v1.5.1/LICENSE
+  (quoting for the macOS `security` invocation inside go-keyring)
+- **github.com/danieljoos/wincred** v1.2.2 —
+  https://github.com/danieljoos/wincred/blob/v1.2.2/LICENSE
+  (Windows Credential Manager, used by go-keyring on Windows)
 
 ## ISC License
 

@@ -172,6 +172,7 @@ orthogonal to document format.
 | `content` | Inline text in the request/response |
 | `clipboard` | System pasteboard rich text (RTF+HTML+plain out; RTF/HTML in) |
 | `file_reference` | Finder pasteboard file URLs (macOS) or CF_HDROP file lists (Windows) |
+| `confluence` | Publish the Markdown file to a Confluence page. The page id is written into the file. The API token is read from the OS keychain, not from the tool arguments. |
 
 ### `convert` — unified media conversion
 
@@ -185,7 +186,7 @@ orthogonal to document format.
     "format": "…"
   },
   "to": {
-    "media": "file|content|clipboard|file_reference",
+    "media": "file|content|clipboard|file_reference|confluence",
     "path": "…",
     "format": "…"
   },

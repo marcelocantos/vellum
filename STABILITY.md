@@ -54,10 +54,11 @@ Package paths are under `github.com/marcelocantos/vellum/…`.
 - `func Run(ctx context.Context, req *Request) (*Result, error)` — **needs review**
 - `type Media`, `Endpoint`, `Request`, `Result`, `FilePair` — **needs review**
 - `Result.MediaDir`, `Result.Assets` — **needs review** (extracted import media; also on MCP `ConvertOutput`)
-- `const MediaFile, MediaContent, MediaClipboard, MediaFileReference` — **needs review**
+- `const MediaFile, MediaContent, MediaClipboard, MediaFileReference, MediaConfluence` — **needs review** (`MediaConfluence` publishes a Markdown file; the API token is read from the OS keychain, not from `Request`)
 - `const FormatMarkdown, FormatHTML, FormatRTF, FormatPDF, FormatPPTX, FormatRich` — **needs review** (`FormatRTF` is inferred from `.rtf` for file input and output — 🎯T25. `FormatPPTX` added in v0.25.0 for file output — 🎯T47.)
 - `func FormatForPath(path string) string` — **needs review** (added in v0.25.0; the format a file extension implies, or empty)
 - `Request.Template` — **needs review** (added in v0.25.0; pptx reference deck for this call)
+- `Request.ConfluenceSpace`, `ConfluencePage`, `ConfluenceParent`, `ConfluenceTitle` — **needs review** (destination overrides for `MediaConfluence`; empty fields use the file's front matter)
 
 **`mcp`** — the MCP server (streamable HTTP preferred; stdio fallback).
 
@@ -112,13 +113,21 @@ Package paths are under `github.com/marcelocantos/vellum/…`.
 - `func CheckDep() error` — **needs review** (lazy pandoc dependency check)
 - `var PandocDep struct { Name, Purpose, Install string }` — **needs review**
 
-**`adf`** — Markdown → Atlassian Document Format (library only; not a `convert.Run` sink or MCP `to.format`). Isolated goldmark+GFM parser; no network, no mmdc (🎯T26).
+**`adf`** — Markdown → Atlassian Document Format. Isolated goldmark+GFM parser; no network, no mmdc (🎯T26). Publish calls `Convert`; the library itself is not the sink.
 
 - `func Convert(markdown string, args *ConvertArgs) (*Document, error)` — **needs review**
 - `func ConvertJSON(markdown string, args *ConvertArgs) ([]byte, error)` — **needs review**
 - `type Document`, `Node`, `Mark`, `ConvertArgs` — **needs review**
-- `type ImagePolicy` / `const ImagePolicyExternal, ImagePolicyLink, ImagePolicyFail` — **needs review** (default external; no silent relative→link)
+- `type ImagePolicy` / `const ImagePolicyExternal, ImagePolicyLink, ImagePolicyFail, ImagePolicyFile` — **needs review** (default external; no silent relative→link; `ImagePolicyFile` records a local PNG, JPEG, or SVG as `LocalFilePrefix` plus the path)
+- `const LocalFilePrefix` — **needs review**
 - Math residue: `$…$` / `$$…$$` rewritten to `latex` codeBlock (declared in `adf/doc.go`). Footnotes and definition lists are not specially mapped.
+
+**`confluence`** — publish a Markdown file to a Confluence Cloud page (🎯T74). Pages are REST API v2; attachment upload is REST API v1. The page id is stored in front matter (`confluence.page`). The site, email, and API token live in the OS keychain (`com.marcelocantos.vellum` / `confluence`) and are not accepted as flags, config, or environment variables.
+
+- `func Publish(ctx context.Context, req Request) (Result, error)` — **needs review**
+- `func LoadCredential() (Credential, error)`, `func StoreCredential(Credential) error` — **needs review**
+- `type Request`, `Result`, `Credential` — **needs review**
+- `func NewFake() *Fake` — **needs review** (local stand-in for tests; not used by the command)
 
 **`internal/pandoc`** — HTML → RTF/plain export helper shared by the RTF file writer and clipboard fallback. Rich-text import stays in `importer/`.
 

@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/marcelocantos/vellum/clipboard"
+	"github.com/marcelocantos/vellum/confluence"
 	"github.com/marcelocantos/vellum/importer"
 	"github.com/marcelocantos/vellum/internal/pandoc"
 )
@@ -37,6 +38,9 @@ const (
 	MediaContent       Media = "content"
 	MediaClipboard     Media = "clipboard"
 	MediaFileReference Media = "file_reference"
+	// MediaConfluence publishes a Markdown file to a Confluence page.
+	// The API token is read from the OS keychain, not from the request.
+	MediaConfluence Media = "confluence"
 )
 
 // Canonical document format names used by [Run] inference and validation.
@@ -80,6 +84,13 @@ type Request struct {
 	// Files, when non-empty, is sugar for a batch of file→file PDF
 	// conversions. From/To may be zero in that case.
 	Files []FilePair
+	// ConfluenceSpace, ConfluencePage, ConfluenceParent, and ConfluenceTitle
+	// override the Markdown front matter when To.Media is confluence.
+	// The API token is not a field; publish reads it from the OS keychain.
+	ConfluenceSpace  string
+	ConfluencePage   string
+	ConfluenceParent string
+	ConfluenceTitle  string
 }
 
 // Result is the unified conversion result.
@@ -161,7 +172,7 @@ func Run(ctx context.Context, req *Request) (*Result, error) {
 
 	var softMsgs []string
 	for _, in := range inputs {
-		item, err := runOne(ctx, in, from, to, opts)
+		item, err := runOne(ctx, in, from, to, opts, req)
 		if item != nil {
 			if out.FromFormat == "" {
 				out.FromFormat = item.FromFormat
@@ -259,7 +270,7 @@ func collectInputs(from Endpoint) ([]inputItem, error) {
 	}
 }
 
-func runOne(ctx context.Context, in inputItem, from, to Endpoint, opts *Options) (*Result, error) {
+func runOne(ctx context.Context, in inputItem, from, to Endpoint, opts *Options, req *Request) (*Result, error) {
 	ing, err := ingest(ctx, in, from)
 	if err != nil {
 		return nil, err
@@ -324,6 +335,32 @@ func runOne(ctx context.Context, in inputItem, from, to Endpoint, opts *Options)
 			}
 		}
 		return withSoft(res, soft, in)
+
+	case MediaConfluence:
+		if req == nil {
+			req = &Request{}
+		}
+		if in.path == "" {
+			return nil, fmt.Errorf("convert: to.media confluence needs a Markdown file so the page id can be stored in its front matter")
+		}
+		cred, err := confluence.LoadCredential()
+		if err != nil {
+			return nil, err
+		}
+		pub, err := confluence.Publish(ctx, confluence.Request{
+			Path:       in.path,
+			Space:      req.ConfluenceSpace,
+			PageID:     req.ConfluencePage,
+			ParentID:   req.ConfluenceParent,
+			Title:      req.ConfluenceTitle,
+			Credential: cred,
+		})
+		if err != nil {
+			return nil, err
+		}
+		res.Content = pub.URL + "\n"
+		res.ToFormat = "confluence"
+		return res, nil
 
 	default:
 		return nil, fmt.Errorf("convert: unsupported to.media %q", to.Media)
@@ -529,6 +566,8 @@ func inferToFormat(to Endpoint, fromFmt string) string {
 		return f
 	}
 	switch to.Media {
+	case MediaConfluence:
+		return "confluence"
 	case MediaClipboard:
 		return FormatRich
 	case MediaContent:
@@ -578,7 +617,7 @@ func checkSourceFormat(format string) error {
 
 func validateMedia(m Media, side string) error {
 	switch m {
-	case MediaFile, MediaContent, MediaClipboard, MediaFileReference:
+	case MediaFile, MediaContent, MediaClipboard, MediaFileReference, MediaConfluence:
 		return nil
 	case "":
 		return fmt.Errorf("convert: %s.media is required", side)

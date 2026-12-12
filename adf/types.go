@@ -41,7 +41,18 @@ const (
 
 	// ImagePolicyFail rejects any image node with a non-nil error.
 	ImagePolicyFail ImagePolicy = "fail"
+
+	// ImagePolicyFile maps a relative PNG, JPEG, or SVG to a media node
+	// whose id is LocalFilePrefix plus the path as written. http(s) images
+	// stay external. The publisher replaces the local id with the uploaded
+	// attachment's fileId. This policy does not read the disk.
+	ImagePolicyFile ImagePolicy = "file"
 )
+
+// LocalFilePrefix marks a media id that still names a file in the Markdown.
+// The id is the prefix plus the destination as written (for example
+// "local:images/a.png"). It is not an attachment fileId.
+const LocalFilePrefix = "local:"
 
 // ConvertArgs configures Markdown → ADF conversion.
 // Pass nil to Convert for defaults (external images, mermaid key "mermaid").
@@ -54,8 +65,8 @@ type ConvertArgs struct {
 	// to ImagePolicyExternal.
 	ImagePolicy ImagePolicy
 
-	// BaseDir is reserved for resolving relative image paths when an upload
-	// policy is added; unused for external/link/fail in T26.
+	// BaseDir is unused. ImagePolicyFile records the path as written; the
+	// publisher resolves it against the Markdown file's directory.
 	BaseDir string
 }
 

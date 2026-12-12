@@ -173,7 +173,7 @@ func identifierMentions(text string) []string {
 func schemaVocabulary() map[string]bool {
 	vocabulary := map[string]bool{}
 	for _, media := range []convert.Media{
-		convert.MediaFile, convert.MediaContent, convert.MediaClipboard, convert.MediaFileReference,
+		convert.MediaFile, convert.MediaContent, convert.MediaClipboard, convert.MediaFileReference, convert.MediaConfluence,
 	} {
 		vocabulary[string(media)] = true
 	}
