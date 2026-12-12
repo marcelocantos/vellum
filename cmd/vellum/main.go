@@ -474,7 +474,8 @@ A second loopback listener serves T3 Code, which shows a Markdown file
 link clicked in a chat as a card with the document in it. It defaults to
 the view port plus one on macOS and is off elsewhere (--t3-addr or
 VELLUM_T3_ADDR sets it; "off" disables it). While the daemon runs it is
-advertised to T3 in ~/.local/share/t3code/plugins. Enable it once in
+advertised to T3 in $XDG_DATA_HOME/t3code/plugins when that variable
+is an absolute path, otherwise ~/.local/share/t3code/plugins. Enable it once in
 T3 Code under Settings → Plugins.
 
 The server serves only folders a Markdown document was opened from
@@ -730,8 +731,10 @@ Options:
   -o <path>           Output path (file / file_reference sinks)
   --backend <name>    PDF backend: weasyprint (default) or prince
   --template <t>      PowerPoint reference deck for pptx output: a .pptx
-                      path, a bare name under ~/.config/vellum/templates/,
-                      or "default" (built-in)
+                      path, a bare name under ~/.config/vellum/templates/
+                      ($XDG_CONFIG_HOME/vellum/templates when set, or
+                      %APPDATA%\vellum\templates on Windows),
+                      or "default" (the installed pandoc's deck)
   --help              Show this help
 
 Examples:

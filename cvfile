@@ -59,10 +59,10 @@ $binary: $gosrc go.mod go.sum
 # skip must be a deliberate commit that moves this number, not a silent
 # loss of coverage.
 #
-# One class is permitted: pasteboard tests on a headless machine, where
-# NSPasteboard genuinely cannot work. Their skip reason must say
-# "pasteboard". Every other skip fails the census, so a converter test
-# can never quietly stop running again.
+# The census counts --- SKIP lines and compares that count with how
+# many of the lines immediately before them contain "pasteboard".
+# Go prints the reason after the marker, so the comparison sees the
+# test name (the === RUN line), not the skip reason.
 !skip-census:
     $runner $withcc sh -c 'out=$$(VELLUM_REQUIRE_DEPS=1 $go test ./... -count=1 -race -v 2>&1); \
         all=$$(echo "$$out" | grep -c -- "--- SKIP" || true); \

@@ -37,11 +37,11 @@ Markdown → pptx path: Mermaid preprocessor (PNG, inlined as images) → pandoc
 | `internal/dataless/` | `Enable`, called first in `main`: on macOS sets the process policy to download cloud-only (dataless) files on read (`setiopolicy_np`), which launchd services lack, so OneDrive/Google Drive/iCloud files fail with EDEADLK without it. Children inherit it. Replaces the `MaterializeDatalessFiles` plist key, which brew rewrites on upgrade. No-op elsewhere. |
 | `internal/xdg/` | Per-user config directory (`$XDG_CONFIG_HOME/vellum`, else `~/.config/vellum`; `%APPDATA%\vellum` on Windows) shared by `config/` and template lookup |
 | `internal/fileurl/`, `internal/shim/`, `internal/hint/` | Portability helpers: drive-letter-safe `file://` URLs, running npm `.cmd` shims (mmdc) as `node <script>` on Windows, per-OS install/service hints |
-| `config/` | User configuration loaded from `~/.config/vellum/config.yaml` |
+| `config/` | User configuration loaded from `$XDG_CONFIG_HOME/vellum/config.yaml` when set, otherwise `%APPDATA%\vellum\config.yaml` on Windows and `~/.config/vellum/config.yaml` elsewhere |
 | `mcp/` | MCP server (single `convert` tool; streamable HTTP + stdio) |
 | `embed/` | Embedded assets (CSS, HTML template, KaTeX stylesheet + fonts under `katex/`, refreshed by `scripts/vendor-katex.sh`) |
 | `internal/testdeps/` | Test gate for external converters (`VELLUM_REQUIRE_DEPS`) |
-| `viewer/` | Localhost daemon (HTML view + chrome + `/mcp`); cached PDF open; macOS default .md handler (`install-viewer`); Windows logon Scheduled Task (`install-service`). `viewer/theme.css` holds the colour tokens for both themes, shared by the document chrome (`chrome.css`, `chrome.js`, markup in `chrome.go`) and the homepage (`home.css`, `home.go`); `make test-chrome` (`scripts/viewer-chrome-journey.cjs`) drives the chrome in Chrome and Firefox and `make test-table-layout` checks the reading column and tables. Neither is part of `cv gate`. `viewer/t3.go` is the T3 Code plugin: a second loopback listener (`Server.T3Addr`) that T3's gateway reaches, with only the routes an embedded page needs and no request that grants a folder; `make test-t3` (`scripts/viewer-t3-journey.cjs`) drives it in a sandboxed frame through a gateway that applies T3's rules. Every journey but that one runs its `serve-view` with `VELLUM_T3_ADDR=off`, so it never advertises to a real T3. `viewer/edit.go` is the source editor's read/write endpoint and bundle server. `viewer/roots.go` confines every path-taking route to the served folders (`Server.Roots` plus folders the user opened a document in), opening through `os.Root`. |
+| `viewer/` | Localhost daemon (HTML view + chrome + `/mcp`); cached PDF open; macOS default .md handler (`install-viewer`); Windows logon Scheduled Task (`install-service`). `viewer/theme.css` holds the colour tokens for both themes, shared by the document chrome (`chrome.css`, `chrome.js`, markup in `chrome.go`) and the homepage (`home.css`, `home.go`); `make test-chrome` (`scripts/viewer-chrome-journey.cjs`) drives the chrome in Chrome and Firefox and `make test-table-layout` checks the reading column and tables. Neither is part of `cv gate`. `viewer/t3.go` is the T3 Code plugin: a second loopback listener (`Server.T3Addr`) that T3's gateway reaches, with only the routes an embedded page needs and no request that grants a folder; `make test-t3` (`scripts/viewer-t3-journey.cjs`) drives it in a sandboxed frame through a gateway that applies T3's rules. Only that T3 journey passes `--t3-addr`. The others leave `VELLUM_T3_ADDR` unset: `scripts/journey-home.cjs` inherits the environment and sets `XDG_DATA_HOME` on the run's home. On macOS an empty address starts the listener (`cmd/vellum/main.go`); `off` disables it. The advertisement is written under that `XDG_DATA_HOME`, not the directory a real T3 reads. `viewer/edit.go` is the source editor's read/write endpoint and bundle server. `viewer/roots.go` confines every path-taking route to the served folders (`Server.Roots` plus folders the user opened a document in), opening through `os.Root`. |
 | `editor/` | npm project for the viewer's CodeMirror 6 editor. `npm ci && npm run build` writes the embedded bundle to `viewer/editor/` (commit it with the change); `make test-editor` runs the Playwright journey (`editor/journey.cjs`) against a fresh build. Not part of `cv gate`. |
 
 ### External dependencies
@@ -56,9 +56,11 @@ Markdown → pptx path: Mermaid preprocessor (PNG, inlined as images) → pandoc
 ## Gate
 
 `cv gate` is the definition of green — gofmt, vet, the suite with
-`VELLUM_REQUIRE_DEPS=1`, a skip census locked at 0 non-pasteboard
-skips (pasteboard skips must name “pasteboard”), and the CLI
-contract. The gate runs locally on Colossus (macOS); there is no
+`VELLUM_REQUIRE_DEPS=1`, a skip census, and the CLI contract. The
+census counts `--- SKIP` lines and compares that count with how many
+of the lines immediately before them contain `pasteboard`. Go prints
+the reason after the marker, so the comparison sees the test name.
+The gate runs locally on Colossus (macOS); there is no
 GitHub Actions. `cv gate` is the only oracle, so there is no remote
 build to reproduce: a red gate is the failure, one command away.
 `cv bullseye` adds a clean-tree check for convergence.

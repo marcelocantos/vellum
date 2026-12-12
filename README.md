@@ -309,7 +309,9 @@ vellum takes over Markdown file links in a chat:
   as a card inside T3. The file is read, edited and saved on the machine
   that hosts the thread.
 
-`vellum serve-view` advertises itself to T3 while it runs. Enable
+`vellum serve-view` advertises itself to T3 while it runs, in
+`$XDG_DATA_HOME/t3code/plugins` when that variable is an absolute path,
+otherwise `~/.local/share/t3code/plugins`. Enable
 **Vellum** once in T3 Code under **Settings → Plugins**. The card on a
 click from elsewhere, and no card when you only point at a link, need a
 T3 build with document cards (after 0.7.0); an older build opens the file
@@ -408,7 +410,7 @@ upgrades. To use another:
 
 ```sh
 vellum deck.md -o deck.pptx --template ~/decks/brand.pptx   # a path
-vellum deck.md -o deck.pptx --template brand                # ~/.config/vellum/templates/brand.pptx
+vellum deck.md -o deck.pptx --template brand                # ~/.config/vellum/templates/brand.pptx (%APPDATA%\vellum\templates on Windows)
 vellum deck.md -o deck.pptx --template default              # pandoc's default deck
 ```
 
@@ -425,14 +427,15 @@ no pptx reader). Like PDF, pptx cannot go to the `content` or
 
 ## Style customisation
 
-vellum reads optional defaults from `~/.config/vellum/config.yaml` (or `$XDG_CONFIG_HOME/vellum/config.yaml` if set). The file is optional; if absent, vellum's built-in defaults apply. MCP tool calls can supply a `style` object (and a `backend` string) that overlays each field on top of the config file for that single call.
+vellum reads optional defaults from `$XDG_CONFIG_HOME/vellum/config.yaml` when that variable is set, otherwise `%APPDATA%\vellum\config.yaml` on Windows and `~/.config/vellum/config.yaml` elsewhere. The file is optional; if absent, vellum's built-in defaults apply. MCP tool calls can supply a `style` object (and a `backend` string) that overlays each field on top of the config file for that single call.
 
 Example `config.yaml`:
 
 ```yaml
 backend: weasyprint     # or "prince"; default is weasyprint
 template: brand         # pptx reference deck: a path, a name under
-                        # ~/.config/vellum/templates/, or "default"
+                        # ~/.config/vellum/templates/ (or
+                        # %APPDATA%\vellum\templates on Windows), or "default"
 
 viewer:
   folders:              # folders the viewer always serves (optional);

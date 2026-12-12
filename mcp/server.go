@@ -40,7 +40,7 @@ type ConvertInput struct {
 	Files    []FilePair     `json:"files,omitempty" jsonschema:"legacy sugar: batch Markdown file → PDF file pairs"`
 	Style    *convert.Style `json:"style,omitempty" jsonschema:"per-call style overrides; each field overlays the corresponding config-file value"`
 	Backend  string         `json:"backend,omitempty" jsonschema:"renderer backend for this call: \"weasyprint\" (default) or \"prince\"; empty falls through to the config file"`
-	Template string         `json:"template,omitempty" jsonschema:"PowerPoint reference deck for pptx output: a .pptx path, a bare name under ~/.config/vellum/templates/, or \"default\" for pandoc's default deck; empty falls through to the config file"`
+	Template string         `json:"template,omitempty" jsonschema:"PowerPoint reference deck for pptx output: a .pptx path, a bare name under ~/.config/vellum/templates/ ($XDG_CONFIG_HOME/vellum/templates when set, or %APPDATA%\vellum\templates on Windows), or \"default\" for pandoc's default deck; empty falls through to the config file"`
 }
 
 // ConvertOutput is the structured output schema for convert.
@@ -121,9 +121,9 @@ Formats are inferred aggressively (file extension, clipboard UTI, markdown defau
 
 RTF file output uses pandoc and preserves structural formatting such as bold and italic. Select it with a .rtf output path or to.format rtf.
 
-PowerPoint: to.path ending .pptx (or to.format pptx) writes a deck through pandoc. Headings at the slide level become slides, headings above it section slides, a YAML title block the title slide; lists, tables, images, code, math and ::: notes speaker notes carry through; Mermaid blocks become PNG pictures. Optional template picks the reference deck (a .pptx path, a bare name under ~/.config/vellum/templates/, or default for pandoc's default deck).
+PowerPoint: to.path ending .pptx (or to.format pptx) writes a deck through pandoc. Headings at the slide level become slides, headings above it section slides, a YAML title block the title slide; lists, tables, images, code, math and ::: notes speaker notes carry through; Mermaid blocks become PNG pictures. Optional template picks the reference deck (a .pptx path, a bare name under ~/.config/vellum/templates/ — $XDG_CONFIG_HOME/vellum/templates when set, or %APPDATA%\vellum\templates on Windows — or default for pandoc's default deck).
 
-Rich import (rtf/docx/html/… via pandoc; pdf via pdftoppm+pdftotext) extracts images/page renders into a TTL cache (or media_dir) and rewrites Markdown to absolute asset paths. Clipboard import probes RTF, HTML, then PDF (e.g. PowerPoint com.adobe.pdf).
+Rich import (rtf/docx/html/… via pandoc; pdf via pdftoppm+pdftotext) extracts images/page renders into os.UserCacheDir()/vellum/import (~/Library/Caches/vellum/import on macOS, %LocalAppData%\vellum\import on Windows), or VELLUM_IMPORT_CACHE when set. Entries older than 7 days are dropped, then the remainder is capped at 200 MiB. Markdown is rewritten to absolute asset paths (media_dir). Clipboard import probes RTF, HTML, then PDF (e.g. PowerPoint com.adobe.pdf).
 
 Disallowed (intractable): to.media content|clipboard with format pdf or pptx (binary out). PDF *input* is allowed; pptx input is not. clipboard and file_reference need macOS or Windows. Optional style, backend and template overlay the user config for this call only.
 `),

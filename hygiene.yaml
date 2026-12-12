@@ -69,7 +69,10 @@ items:
 
   - id: correctness.skip-census
     dim: correctness
-    desc: Skip census ratchets at 0 non-pasteboard skips under VELLUM_REQUIRE_DEPS=1
+    desc: >-
+      Skip census under VELLUM_REQUIRE_DEPS=1 counts --- SKIP lines against
+      the line before each marker, which must contain pasteboard. Go prints
+      the reason after the marker, so the comparison sees the test name.
     state: enforced
     cadence: continuous
     enforce: blocking
@@ -110,9 +113,10 @@ items:
     dim: correctness
     desc: >-
       Windows port (arm64 + amd64): clipboard, file references, viewer
-      service, zips. Proven by the suite with VELLUM_REQUIRE_DEPS=1 and 0
-      skips on the Parallels Windows 11 arm64 VM (ssh hms-vm); there is no
-      Windows CI, the VM run is the per-release check (see CLAUDE.md)
+      service, zips. Proven by the suite with VELLUM_REQUIRE_DEPS=1 on the
+      Parallels Windows 11 arm64 VM (ssh hms-vm). The gate allows one named
+      skip, TestMmdcCommand_ImportsTheConfineHook, until T69. There is no
+      Windows CI; the VM run is the per-release check (see CLAUDE.md)
     state: enforced
     cadence: per-release
     enforce: warning
