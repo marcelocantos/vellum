@@ -53,9 +53,9 @@ const markdown = [
   const port = await freePort();
   const home = path.join(dir, "home");
   const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port], { stdio: "inherit", env: isolatedEnv({ HOME: home }) });
-  const token = await readOpenToken(home);
   const failures = [];
   try {
+    const token = await readOpenToken(home);
     for (const [name, opts] of [["chromium", { channel: "chrome" }], ["firefox", {}]]) {
       const browser = await pw[name].launch({ headless: true, ...opts });
       try {

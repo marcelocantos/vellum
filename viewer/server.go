@@ -332,11 +332,6 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	if err := requireLoopbackAddr(addr); err != nil {
 		return err
 	}
-	// Before the listener accepts, so vellum view can read the secret as
-	// soon as the health probe answers.
-	if _, err := s.ensureOpenToken(); err != nil {
-		return fmt.Errorf("view server open token: %w", err)
-	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("view server listen %s: %w", addr, err)
@@ -346,6 +341,12 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	if ta, ok := ln.Addr().(*net.TCPAddr); ok && ta.IP != nil && !ta.IP.IsLoopback() {
 		_ = ln.Close()
 		return fmt.Errorf("view server refuses non-loopback bind %s", ln.Addr())
+	}
+	// Publish only after a successful bind and before accepting requests,
+	// so a failed launch cannot replace a running viewer's token.
+	if _, err := s.ensureOpenToken(); err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("view server open token: %w", err)
 	}
 
 	srv := &http.Server{
@@ -468,6 +469,8 @@ func (s *Server) handlePath(w http.ResponseWriter, r *http.Request) {
 			if q := r.URL.Query().Get(openQueryKey); q != "" && s.openTokenMatches(q) {
 				_ = s.grant(fsPath)
 				s.setOpenCookie(w)
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Referrer-Policy", "no-referrer")
 				http.Redirect(w, r, stripOpenQuery(r.URL), http.StatusFound)
 				return
 			}

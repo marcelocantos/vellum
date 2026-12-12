@@ -56,15 +56,38 @@ func (s *Server) ensureOpenToken() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(root, openTokenFile)
-	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(path, 0o600); err != nil && runtime.GOOS != "windows" {
+	if err := writeCredentialFile(filepath.Join(root, openTokenFile), []byte(token+"\n")); err != nil {
 		return "", err
 	}
 	s.openToken = token
 	return token, nil
+}
+
+// Publish private contents without following or inheriting permissions
+// from an existing file at path.
+func writeCredentialFile(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("credential directory %q is writable by other users", dir)
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // readOpenToken reads the secret a running viewer wrote. cacheDir is the
@@ -80,23 +103,13 @@ func readOpenToken(cacheDir string) (string, error) {
 		return "", fmt.Errorf("reading the view server's open token: %w", err)
 	}
 	token := strings.TrimSpace(string(b))
-	if len(token) != openTokenBytes*2 {
+	if decoded, err := hex.DecodeString(token); err != nil || len(decoded) != openTokenBytes {
 		return "", fmt.Errorf("view server open token is unusable")
 	}
 	return token, nil
 }
 
-// viewOpenURL is the URL vellum view opens: the document, plus the secret.
-func viewOpenURL(origin, absPath, cacheDir string) (string, error) {
-	token, err := readOpenToken(cacheDir)
-	if err != nil {
-		return "", err
-	}
-	return ViewURL(origin, absPath) + "?" + openQueryKey + "=" + url.QueryEscape(token), nil
-}
-
-// authorizedViewURL is viewOpenURL for a server that holds the secret
-// itself (the T3 listener opening the system browser).
+// authorizedViewURL is the URL the T3 listener opens in the system browser.
 func (s *Server) authorizedViewURL(absPath string) string {
 	u := ViewURL(s.Origin(), absPath)
 	token, err := s.ensureOpenToken()

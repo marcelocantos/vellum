@@ -72,8 +72,8 @@ function check(ok, message) {
   const origin = "http://127.0.0.1:" + port;
   const home = path.join(dir, "home");
   const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port], { stdio: "inherit", env: isolatedEnv({ HOME: home }) });
-  const token = await readOpenToken(home);
   try {
+    const token = await readOpenToken(home);
     for (const [name, opts] of [["chromium", { channel: "chrome" }], ["firefox", {}], ["webkit", {}]]) {
       const browser = await pw[name].launch({ headless: true, ...opts });
       try {
@@ -81,8 +81,10 @@ function check(ok, message) {
         page.on("pageerror", (e) => failures.push(`${name}: page error ${e.message}`));
         for (let attempt = 0; ; attempt++) {
           try {
-            await page.goto(withOpenToken(origin + doc, token));
+            const response = await page.goto(withOpenToken(origin + doc, token));
             check(!page.url().includes("open="), `${name}: the secret stayed in the address bar`);
+            check(!(await response.request().headerValue("referer") || "").includes(token),
+              `${name}: the redirect leaked the secret in Referer`);
             break;
           } catch (e) {
             if (attempt >= 50) throw e;
@@ -241,16 +243,18 @@ function check(ok, message) {
         // A document without headings has no panel and no toggle.
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.goto(withOpenToken(origin + plain, token));
+        await page.goBack();
+        check(!page.url().includes("open="), `${name}: browser back navigation exposed the secret`);
+        await page.goForward();
+        check(!page.url().includes("open="), `${name}: browser forward navigation exposed the secret`);
         await page.waitForSelector(".vellum-article p");
         await page.waitForTimeout(300);
         check(!(await page.locator("#vellum-toc").isVisible()), `${name}: a document without headings shows the panel`);
         check(!(await page.locator('[data-vellum="toc-toggle"]').isVisible()), `${name}: a document without headings shows the toggle`);
         check(!(await page.locator(".vellum-doc").evaluate((e) => e.classList.contains("is-titled"))), `${name}: a document without a title shows one`);
 
-        // Typing another document's URL in this tab sends the cookie from
-        // the open above and grants that folder. A browser that never
-        // received the cookie does not. A new tab's first request does not
-        // carry the cookie; the address bar of the opened tab does.
+        // Direct navigation in the browser context that received the cookie
+        // grants a fresh folder. A context without the cookie gets 403.
         const freshDir = fs.mkdtempSync(path.join(os.tmpdir(), "vellum-chrome-fresh-"));
         const freshDoc = path.join(freshDir, "fresh.md");
         fs.writeFileSync(freshDoc, "# Fresh folder\n\nOpened from the address bar.\n");

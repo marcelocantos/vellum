@@ -491,12 +491,12 @@ func TestView_OpensServerURLNotFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := ViewURL(ts.URL, md) + "?" + openQueryKey + "=" + token
+	want := ViewURL(ts.URL, md)
 	if u != want {
-		t.Errorf("View returned %q, want %q", u, want)
+		t.Errorf("View must return the document URL without the launch credential")
 	}
-	if len(opened) != 1 || opened[0] != want {
-		t.Errorf("Open got %v, want [%s]", opened, want)
+	if len(opened) != 1 || opened[0] != want+"?"+openQueryKey+"="+token {
+		t.Errorf("the platform opener did not receive the authenticated document URL")
 	}
 	if strings.HasPrefix(u, "/") || strings.HasSuffix(u, ".html") {
 		t.Errorf("HTML View must open server URL, not cache file: %s", u)
@@ -519,6 +519,33 @@ func TestView_OpensServerURLNotFile(t *testing.T) {
 	}
 	if s.ConvertCount.Load() != 1 {
 		t.Fatalf("after GET ConvertCount=%d", s.ConvertCount.Load())
+	}
+}
+
+func TestView_RedactsOpenError(t *testing.T) {
+	dir := t.TempDir()
+	doc := filepath.Join(dir, "doc.md")
+	if err := os.WriteFile(doc, []byte("# Note\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{CacheDir: filepath.Join(dir, "cache")}
+	ts := startTestServer(t, s)
+	token, err := s.ensureOpenToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := View(context.Background(), doc, &ViewOptions{
+		ViewBaseURL:      ts.URL,
+		CacheDir:         s.CacheDir,
+		SkipEnsureServer: true,
+		Open: func(u string) error {
+			return fmt.Errorf("opener unavailable for %s", u)
+		},
+	})
+	if got != ViewURL(ts.URL, doc) || err == nil ||
+		!strings.Contains(err.Error(), "opener unavailable") ||
+		strings.Contains(err.Error(), token) {
+		t.Fatal("opener failure did not preserve the diagnostic and redact the credential")
 	}
 }
 

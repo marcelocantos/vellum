@@ -632,14 +632,7 @@ func t3Advertise(ln net.Addr, openToken string) (remove func(), err error) {
 	body = append(body, '\n')
 	name := strings.ReplaceAll(T3PluginID, "/", "+") + "+" + port + ".json"
 	path := filepath.Join(dir, name)
-	// T3 skips names that begin with a dot, so a half-written file is
-	// never read.
-	tmp := filepath.Join(dir, "."+name+".tmp")
-	if err := os.WriteFile(tmp, body, 0o600); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := writeCredentialFile(path, body); err != nil {
 		return nil, err
 	}
 	return func() {

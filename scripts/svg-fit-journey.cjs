@@ -237,11 +237,10 @@ function measurePage({ gutter }) {
   const port = await freePort();
   const home = path.join(dir, "home");
   const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port], { stdio: "inherit", env: isolatedEnv({ HOME: home }) });
-  const token = await readOpenToken(home);
   const failures = [];
   const seen = [];
 
-  async function open(browser, width) {
+  async function open(browser, width, token) {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
     for (let attempt = 0; ; attempt++) {
       try {
@@ -268,13 +267,14 @@ function measurePage({ gutter }) {
   }
 
   try {
+    const token = await readOpenToken(home);
     for (const [name, opts] of [["chromium", { channel: "chrome" }], ["firefox", {}]]) {
       const browser = await pw[name].launch({ headless: true, ...opts });
       try {
         for (const width of widths) {
           const at = `${name} ${width}`;
           const fail = (msg) => failures.push(`${at}: ${msg}`);
-          const page = await open(browser, width);
+          const page = await open(browser, width, token);
           page.on("pageerror", (e) => fail(`page error ${e.message}`));
           await settle(page);
           const r = await page.evaluate(measurePage, { gutter });

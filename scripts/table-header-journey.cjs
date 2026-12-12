@@ -12,9 +12,9 @@ fs.writeFileSync(file,'# Table journey\n\nIntro\n\n| Heading A | Heading B |\n|-
 const port=await freePort();
 const home = path.join(dir, "home");
 const server=spawn(process.env.VELLUM_BINARY || './vellum',['serve-view','--addr',`127.0.0.1:${port}`],{stdio:'inherit',env:isolatedEnv({HOME:home})});
-const token = await readOpenToken(home);
 let browser;
 try {
+const token = await readOpenToken(home);
 browser=await chromium.launch({headless:true,channel:'chrome'});
 const page=await browser.newPage();page.on('pageerror',e=>console.error(e));
 await page.goto(withOpenToken(`http://127.0.0.1:${port}`+pathToFileURL(file).pathname, token));

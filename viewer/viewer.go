@@ -88,6 +88,7 @@ type ViewOptions struct {
 // View opens inputPath in the OS viewer. HTML mode opens a localhost view
 // server URL (one GET = one convert; in-page .md links stay on-origin). PDF
 // mode still renders to a path-keyed cache file and opens that file.
+// The returned HTML URL is safe to display after the browser launch.
 //
 // HTML conversion happens on the server when the browser loads (or reloads)
 // the URL; View itself does not crawl the Markdown link graph. The server
@@ -126,16 +127,20 @@ func viewHTML(absInput string, opts *ViewOptions) (string, error) {
 	} else if err := ProbeViewServer(origin); err != nil {
 		return "", fmt.Errorf("view server not reachable at %s: %w", origin, err)
 	}
-	u, err := viewOpenURL(origin, absInput, opts.CacheDir)
+	u := ViewURL(origin, absInput)
+	token, err := readOpenToken(opts.CacheDir)
 	if err != nil {
 		return "", err
 	}
+	launchURL := u + "?" + openQueryKey + "=" + token
 	openFn := opts.Open
 	if openFn == nil {
 		openFn = openPath
 	}
-	if err := openFn(u); err != nil {
-		return u, fmt.Errorf("opening %s: %w", u, err)
+	if err := openFn(launchURL); err != nil {
+		// The platform opener may include its argument in its diagnostics.
+		detail := strings.ReplaceAll(err.Error(), token, "[redacted]")
+		return u, fmt.Errorf("opening %s: %s", u, detail)
 	}
 	return u, nil
 }

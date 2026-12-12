@@ -99,13 +99,17 @@ func TestGrant_LaunchTokenAuthorizesAndLeavesTheBar(t *testing.T) {
 	if resp.StatusCode != http.StatusFound {
 		t.Fatalf("authorized open: status %d, want 302", resp.StatusCode)
 	}
+	if resp.Header.Get("Referrer-Policy") != "no-referrer" ||
+		resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatal("launch redirect exposes the credential to referrers or caches")
+	}
 	loc := resp.Header.Get("Location")
 	if strings.Contains(loc, openQueryKey+"=") || loc != pathURL(doc) {
 		t.Fatalf("redirect Location %q, want %s without the secret", loc, pathURL(doc))
 	}
 	rawCookie := resp.Header.Get("Set-Cookie")
 	if !strings.Contains(rawCookie, openCookieName+"="+token) || !strings.Contains(rawCookie, "HttpOnly") || !strings.Contains(rawCookie, "SameSite=Strict") {
-		t.Fatalf("Set-Cookie %q", rawCookie)
+		t.Fatal("missing launch cookie or its required attributes")
 	}
 	if err := s.checkServed(doc); err != nil {
 		t.Fatal("authorized open did not grant the folder")
@@ -201,5 +205,26 @@ func TestGrant_LaunchTokenAuthorizesAndLeavesTheBar(t *testing.T) {
 	}
 	if err := s.checkServed(linked); err == nil {
 		t.Fatal("a page request with the cookie added a root")
+	}
+}
+
+func TestGrant_RestartReplacesLaunchToken(t *testing.T) {
+	root := t.TempDir()
+	first := &Server{CacheDir: root}
+	old, err := first.ensureOpenToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := &Server{CacheDir: root}
+	current, err := second.ensureOpenToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := readOpenToken(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored != current || second.openTokenMatches(old) || !second.openTokenMatches(current) {
+		t.Fatal("a restarted viewer must publish a fresh credential and accept only that credential")
 	}
 }
