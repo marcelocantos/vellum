@@ -108,21 +108,6 @@ func pageRequest(t *testing.T, method, u string) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
-// userOpen is the browser opening a document from outside any page.
-func userOpen(t *testing.T, ts string, path string) int {
-	t.Helper()
-	req, _ := http.NewRequest(http.MethodGet, ts+pathURL(path), nil)
-	req.Header.Set(secFetchSiteHeader, secFetchSiteNone)
-	req.Header.Set(secFetchModeHeader, secFetchModeNavigate)
-	req.Header.Set(secFetchDestHeader, secFetchDestDocument)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	return resp.StatusCode
-}
-
 func TestServed_EveryRouteRefusesPathsOutsideItsRoots(t *testing.T) {
 	f := newRootsFixture(t)
 	var revealed, clipped, converted, wrote []string
@@ -218,13 +203,8 @@ func TestServed_ViewedDocumentCannotReadOutsideItsDirectory(t *testing.T) {
 	f := newRootsFixture(t)
 	s := &Server{CacheDir: filepath.Join(t.TempDir(), "cache")}
 	ts := startTestServer(t, s)
-	page, err := http.Get(ts.URL + pathURL(f.note))
-	if err != nil {
-		t.Fatal(err)
-	}
-	page.Body.Close()
-	if page.StatusCode != http.StatusOK {
-		t.Fatalf("note: %d", page.StatusCode)
+	if code := userOpen(t, ts.URL, f.note); code != http.StatusOK {
+		t.Fatalf("note: %d", code)
 	}
 	if code, body := pageRequest(t, http.MethodGet, ts.URL+pathURL(f.secret)); code == http.StatusOK || strings.Contains(body, secretBytes) {
 		t.Fatalf("same-origin fetch read a file outside the document directory: %d", code)

@@ -88,7 +88,7 @@ func TestServer_FragmentLinksResolveToDocument(t *testing.T) {
 	if err := os.WriteFile(md, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{CacheDir: filepath.Join(t.TempDir(), "cache")}
+	s := &Server{CacheDir: filepath.Join(t.TempDir(), "cache"), Roots: []string{dir}}
 	ts := startTestServer(t, s)
 	pageURL := ViewURL(ts.URL, md)
 	doc, err := url.Parse(pageURL)

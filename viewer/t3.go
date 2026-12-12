@@ -33,11 +33,10 @@ import (
 // hosts the thread. T3 reaches a plugin's pages only through its gateway,
 // and that gateway shapes everything here:
 //
-//   - It forwards no fetch metadata. On the ordinary listener every
-//     relayed request would look like one the user made and would grant
-//     its folder (see roots.go). So T3 gets a listener of its own, where
-//     no request grants anything: only T3's own link request does, over
-//     the plugin socket.
+//   - It forwards no fetch metadata. A request without the browser's
+//     navigation headers does not grant a folder. T3 still has a
+//     listener of its own, where no HTTP request grants anything: only
+//     T3's own link request does, over the plugin socket (see roots.go).
 //   - Its capability covers the plugin's whole origin, so the T3 listener
 //     has only the routes an embedded page needs. No /mcp, no clipboard,
 //     no reveal, no PDF, no homepage, no raw file but a raster image.

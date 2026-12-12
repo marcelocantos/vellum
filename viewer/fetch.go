@@ -21,9 +21,9 @@ import (
 // Each request says what it is: a cross-site, no-cors image load, the
 // fetch metadata a browser sends for the page's own <img>. A viewer that
 // receives one (this one, reached by any name or through a tunnel, or
-// by a redirect) refuses it as a page's subresource and never takes it
-// for the user opening a document, which is how a request without fetch
-// metadata is read (see openedByUser).
+// by a redirect) refuses it as a page's subresource. A request without
+// the browser's navigation metadata does not grant a folder either
+// (see openedByUser).
 const (
 	// remoteImageTimeout bounds one image, as WeasyPrint's default did
 	// when the engine fetched them.

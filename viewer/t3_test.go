@@ -250,9 +250,9 @@ func TestT3_LinkRequestOpensTheDocument(t *testing.T) {
 	}
 }
 
-// TestT3_NoRequestGrantsAFolder: T3's gateway forwards no fetch metadata,
-// so every request it relays looks like one the user made. On the T3
-// listener none of them may open a folder; only a link request does.
+// TestT3_NoRequestGrantsAFolder: T3's gateway forwards no fetch metadata.
+// On the T3 listener none of those requests may open a folder; only a
+// link request does.
 func TestT3_NoRequestGrantsAFolder(t *testing.T) {
 	f := newT3Fixture(t)
 	q := "?path=" + url.QueryEscape(f.doc)

@@ -18,6 +18,22 @@ import (
 	"github.com/marcelocantos/vellum/embed"
 )
 
+// userOpen is a browser's own top-level navigation to path: the request
+// `vellum view` causes by opening the document's URL.
+func userOpen(t *testing.T, ts string, path string) int {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, ts+pathURL(path), nil)
+	req.Header.Set(secFetchSiteHeader, secFetchSiteNone)
+	req.Header.Set(secFetchModeHeader, secFetchModeNavigate)
+	req.Header.Set(secFetchDestHeader, secFetchDestDocument)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
 func startTestServer(t *testing.T, s *Server) *httptest.Server {
 	t.Helper()
 	// An empty cache would be the user's served-folder directory. Give

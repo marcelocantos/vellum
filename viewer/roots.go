@@ -19,10 +19,9 @@ import (
 )
 
 // The viewer serves only files inside the folders it serves: Server.Roots,
-// plus the folder of every Markdown document the user opened from outside
-// the browser page (vellum view, the Finder handler, a typed URL or
-// bookmark). A page cannot open a folder: its links, images and fetches
-// reach only what is already served.
+// plus folders granted by direct-navigation requests and T3 link
+// requests. A browser page's links, images and fetches reach only what
+// is already served.
 //
 // Every route that takes a path resolves it (symlinks and "..") and
 // compares the result with the resolved roots, then opens it through
@@ -71,18 +70,22 @@ func (r servedRoot) contains(resolved string) bool {
 		!strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// openedByUser reports whether r came from outside any page: the browser
-// sends Sec-Fetch-Site "none" for a typed URL, a bookmark, or a link
-// opened from another application, and clients that are not browser
-// pages (curl, vellum's own probes) send no fetch metadata at all. A
-// request a page makes always says same-origin, same-site or cross-site.
+// openedByUser checks for the Fetch Metadata browsers send for a typed
+// URL, a bookmark, or a link opened from another application such as
+// vellum view. This filters out page requests and converters' built-in
+// fetches. A raw HTTP client controls these headers.
 func openedByUser(r *http.Request) bool {
-	for _, site := range r.Header.Values(secFetchSiteHeader) {
+	sites := r.Header.Values(secFetchSiteHeader)
+	if len(sites) == 0 {
+		return false
+	}
+	for _, site := range sites {
 		if site != secFetchSiteNone {
 			return false
 		}
 	}
-	return true
+	return r.Header.Get(secFetchModeHeader) == secFetchModeNavigate &&
+		r.Header.Get(secFetchDestHeader) == secFetchDestDocument
 }
 
 // resolvePath resolves symlinks in p, an absolute cleaned path. A path

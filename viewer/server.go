@@ -450,7 +450,7 @@ func (s *Server) handlePath(w http.ResponseWriter, r *http.Request) {
 	}
 	ext := strings.ToLower(filepath.Ext(fsPath))
 	if ext == ".md" || ext == ".markdown" {
-		// Opening a document from outside any page serves its folder. A
+		// A browser's own top-level navigation serves its folder. A
 		// grant that fails (no such folder) leaves the check below to
 		// refuse the path.
 		if r.Method == http.MethodGet && openedByUser(r) {

@@ -65,9 +65,9 @@ const sandbox = "--sandbox"
 // http(s) URL is left out (pandoc warns and writes its description).
 //
 // The clipboard uses it. Without it pandoc would embed whatever a
-// document names, outside every folder the viewer serves, and its
-// requests to the viewer itself carry no fetch metadata, which the viewer
-// reads as the user opening a document.
+// document names, outside every folder the viewer serves. Its requests
+// carry no fetch metadata; the viewer grants a folder only for a
+// browser's top-level navigation, and the sandbox is what stops the read.
 func HTMLToRTFSandboxed(ctx context.Context, html string) (rtf []byte, warnings []string, err error) {
 	return run(ctx, html, sandbox, "-f", "html", "-t", "rtf", "--standalone")
 }

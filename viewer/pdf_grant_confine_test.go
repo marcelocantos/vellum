@@ -18,9 +18,8 @@ import (
 
 // TestPDF_EngineFetchCannotOpenAFolder covers the PDF engine as a client
 // of the viewer itself. The engine fetches a document's http images with
-// no fetch metadata, which is what the viewer takes for the user opening
-// a document. A document that names the viewer's own origin must not get
-// a folder served that way, during the render or afterwards.
+// no fetch metadata. A document that names the viewer's own origin must
+// not get a folder served that way, during the render or afterwards.
 func TestPDF_EngineFetchCannotOpenAFolder(t *testing.T) {
 	testdeps.Need(t, "weasyprint", "pdftotext", "pdfimages")
 

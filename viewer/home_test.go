@@ -47,8 +47,12 @@ func TestHome_ListsTreeAndRecent(t *testing.T) {
 		t.Fatalf("homepage listed a file before any view:\n%s", body)
 	}
 
-	getBody(t, ts.URL+pathURL(alpha))
-	getBody(t, ts.URL+pathURL(beta))
+	if code := userOpen(t, ts.URL, alpha); code != http.StatusOK {
+		t.Fatalf("open alpha: %d", code)
+	}
+	if code := userOpen(t, ts.URL, beta); code != http.StatusOK {
+		t.Fatalf("open beta: %d", code)
+	}
 	body := getBody(t, ts.URL+"/")
 	recent, files := splitHome(t, body)
 	if i, j := strings.Index(recent, "Beta title"), strings.Index(recent, "Alpha title"); i < 0 || j < 0 || i > j {
@@ -64,7 +68,9 @@ func TestHome_ListsTreeAndRecent(t *testing.T) {
 		t.Fatalf("homepage listed a non-markdown or hidden file:\n%s", body)
 	}
 
-	getBody(t, ts.URL+pathURL(alpha))
+	if code := userOpen(t, ts.URL, alpha); code != http.StatusOK {
+		t.Fatalf("open alpha again: %d", code)
+	}
 	ts2 := startTestServer(t, &Server{CacheDir: cache})
 	recent, _ = splitHome(t, getBody(t, ts2.URL+"/"))
 	if i, j := strings.Index(recent, "Alpha title"), strings.Index(recent, "Beta title"); i < 0 || j < 0 || i > j {
@@ -167,8 +173,12 @@ func TestHome_DropsDeletedDocumentsAndEmptyFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts := startTestServer(t, &Server{CacheDir: filepath.Join(dir, "cache")})
-	getBody(t, ts.URL+pathURL(keptDoc))
-	getBody(t, ts.URL+pathURL(goneDoc))
+	if code := userOpen(t, ts.URL, keptDoc); code != http.StatusOK {
+		t.Fatalf("open kept: %d", code)
+	}
+	if code := userOpen(t, ts.URL, goneDoc); code != http.StatusOK {
+		t.Fatalf("open gone: %d", code)
+	}
 	if body := getBody(t, ts.URL+"/"); !strings.Contains(body, "Leaves soon") || !strings.Contains(body, homePath(gone)) {
 		t.Fatalf("homepage does not list a viewed document and its folder:\n%s", body)
 	}

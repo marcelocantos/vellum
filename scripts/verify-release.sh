@@ -160,7 +160,11 @@ if r="$(mcp tools/call "$args" 2>&1)" && t="$(echo "$r" | mcptext)" && [[ "$t" =
 else bad "mcp docx→md" "${r:0:300}"; fi
 
 # --- 5. viewer on the release port ---------------------------------------
-view="$(curl -sL -o view.html -w '%{http_code} %{url_effective}' -m 60 "http://$ADDR$W/doc.md")"
+# The same headers a browser sends for a typed URL or `open <url>`.
+# A fetch with none of them does not grant the folder.
+view="$(curl -sL -o view.html -w '%{http_code} %{url_effective}' -m 60 \
+	-H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document' \
+	"http://$ADDR$W/doc.md")"
 code="${view%% *}"
 if [[ "$code" == 200 ]] && m="$(has view.html "Verify Release Fixture" tableCellOmega "/_vellum/katex/")" &&
 	! grep -qE 'https?://[^"]*(jsdelivr|unpkg|cdnjs)' view.html; then
