@@ -12,10 +12,9 @@ const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
-const { isolatedEnv } = require("./journey-home.cjs");
+const { freePort, isolatedEnv } = require("./journey-home.cjs");
 const pw = require(path.join(__dirname, "..", "editor", "node_modules", "playwright"));
 
-const port = 19844;
 const widths = [1886, 1660, 1400, 1100, 700];
 const gutter = 32;
 const tolerance = 1.5;
@@ -51,6 +50,7 @@ const markdown = [
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vellum-table-layout-"));
   const file = path.join(dir, "tables.md");
   fs.writeFileSync(file, markdown);
+  const port = await freePort();
   const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port], { stdio: "inherit", env: isolatedEnv({ HOME: path.join(dir, "home") }) });
   const failures = [];
   try {

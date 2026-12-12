@@ -6,6 +6,7 @@
 // PUPPETEER_CACHE_DIR stays on the real cache so mmdc can find Chrome.
 const os = require("node:os");
 const path = require("node:path");
+const net = require("node:net");
 
 function isolatedEnv({ HOME: home, ...extra }) {
   return Object.assign({}, process.env, {
@@ -20,4 +21,25 @@ function isolatedEnv({ HOME: home, ...extra }) {
   }, extra);
 }
 
-module.exports = { isolatedEnv };
+function listenLoopback(server) {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.removeListener("error", reject);
+      resolve(server.address().port);
+    });
+  });
+}
+
+// serve-view needs the port in its arguments. Release the ephemeral
+// listener immediately before the caller starts the viewer.
+async function freePort() {
+  const listener = net.createServer();
+  const port = await listenLoopback(listener);
+  await new Promise((resolve, reject) => {
+    listener.close((err) => err ? reject(err) : resolve());
+  });
+  return port;
+}
+
+module.exports = { freePort, isolatedEnv, listenLoopback };

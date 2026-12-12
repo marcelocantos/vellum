@@ -35,20 +35,11 @@ const http = require("node:http");
 const net = require("node:net");
 const zlib = require("node:zlib");
 const { spawn } = require("node:child_process");
-const { isolatedEnv } = require("./journey-home.cjs");
+const { freePort, isolatedEnv, listenLoopback } = require("./journey-home.cjs");
 const pw = require(path.join(__dirname, "..", "editor", "node_modules", "playwright"));
 
-const viewPort = 19855;
-const t3Port = 19856;
-const gatewayPort = 19857;
-const legacyGatewayPort = 19858;
-const upstream = "http://127.0.0.1:" + t3Port;
-const gateway = "http://127.0.0.1:" + gatewayPort;
-const legacyGateway = "http://127.0.0.1:" + legacyGatewayPort;
 const PREFIX = "/api/plugin-panels/";
 const token = "0f8fad5b-d9cb-469f-a165-70867728950e";
-const root = gateway + PREFIX + token + "/";
-const legacyRoot = legacyGateway + PREFIX + token + "/";
 const PLUGIN_POLICY_LIMIT = 4096;
 const REQUEST_LIMIT = 1024 * 1024;
 const RESPONSE_LIMIT = 8 * 1024 * 1024;
@@ -130,10 +121,11 @@ window.addEventListener("message", (ev) => {
 </script>`;
 }
 
-function startGateway(port, legacy) {
-  const origin = "http://127.0.0.1:" + port;
-  const root = origin + PREFIX + token + "/";
+async function startGateway(t3Port, legacy) {
+  const upstream = "http://127.0.0.1:" + t3Port;
   const server = http.createServer((req, res) => {
+    const origin = "http://127.0.0.1:" + server.address().port;
+    const root = origin + PREFIX + token + "/";
     const rawPath = req.url.split("?", 1)[0];
     const search = req.url.slice(rawPath.length);
     if (rawPath === "/favicon.ico") {
@@ -213,11 +205,12 @@ function startGateway(port, legacy) {
     up.on("error", () => socket.destroy());
     socket.on("error", () => up.destroy());
   });
-  return new Promise((resolve) => server.listen(port, "127.0.0.1", () => resolve(server)));
+  await listenLoopback(server);
+  return server;
 }
 
 // One request over the plugin socket, as T3's server sends it.
-function pluginRequest(frame) {
+function pluginRequest(t3Port, frame) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket("ws://127.0.0.1:" + t3Port + "/t3");
     const timer = setTimeout(() => reject(new Error("no answer from the plugin socket")), 10000);
@@ -301,14 +294,17 @@ const png = Buffer.concat([
   const home = path.join(base, "home");
   fs.mkdirSync(home);
   const env = isolatedEnv({ HOME: home, XDG_DATA_HOME: path.join(home, "data") });
+  const t3Port = await freePort();
+  const upstream = "http://127.0.0.1:" + t3Port;
   const server = spawn(
     process.env.VELLUM_BINARY || "./vellum",
-    ["serve-view", "--addr", "127.0.0.1:" + viewPort, "--t3-addr", "127.0.0.1:" + t3Port],
+    ["serve-view", "--addr", "127.0.0.1:0", "--t3-addr", "127.0.0.1:" + t3Port],
     { stdio: "inherit", env }
   );
-  const gw = await startGateway(gatewayPort, false);
-  const legacyGw = await startGateway(legacyGatewayPort, true);
+  const exited = new Promise((resolve) => server.once("exit", resolve));
   const manifest = path.join(home, "data", "t3code", "plugins", `github.com+marcelocantos+vellum+${t3Port}.json`);
+  let gw;
+  let legacyGw;
   try {
     for (let attempt = 0; ; attempt++) {
       try {
@@ -326,6 +322,12 @@ const png = Buffer.concat([
       const m = JSON.parse(fs.readFileSync(manifest, "utf8"));
       check(m.connection.baseUrl === upstream + "/t3", "discovery file names " + m.connection.baseUrl);
     }
+    gw = await startGateway(t3Port, false);
+    legacyGw = await startGateway(t3Port, true);
+    const gateway = "http://127.0.0.1:" + gw.address().port;
+    const legacyGateway = "http://127.0.0.1:" + legacyGw.address().port;
+    const root = gateway + PREFIX + token + "/";
+    const legacyRoot = legacyGateway + PREFIX + token + "/";
 
     // Nothing is served before T3 relays the user's link.
     const docToken = Buffer.from(doc).toString("base64url");
@@ -333,10 +335,10 @@ const png = Buffer.concat([
     // A click from another machine is declined, which is T3's cue to ask
     // for the card. (A click at this machine opens a browser here, so the
     // journey does not send one; the Go tests cover it.)
-    const click = await pluginRequest({ type: "activate", requestId: "r0", scope: "link", linkId: "markdown", url: doc, client: { local: false } });
+    const click = await pluginRequest(t3Port, { type: "activate", requestId: "r0", scope: "link", linkId: "markdown", url: doc, client: { local: false } });
     check(click.ok === true && click.activate && click.activate.handled === false, "activate from elsewhere: " + JSON.stringify(click));
     check((await fetch(root + "d/" + docToken)).status === 403, "an activate request made the T3 listener serve the document");
-    const answer = await pluginRequest({ type: "surface", requestId: "r1", scope: "link", linkId: "markdown", url: doc });
+    const answer = await pluginRequest(t3Port, { type: "surface", requestId: "r1", scope: "link", linkId: "markdown", url: doc });
     check(answer.ok === true && answer.web && pluginRelativePath(answer.web.path), "link request: " + JSON.stringify(answer));
     const cardPath = answer.web.path;
 
@@ -547,11 +549,12 @@ const png = Buffer.concat([
     check(!fs.readFileSync(doc, "utf8").includes("xxxxxxxxxx"), "a save over 1 MiB reached the file");
   } finally {
     server.kill("SIGTERM");
-    await new Promise((r) => server.once("exit", r));
-    gw.close();
-    legacyGw.close();
+    await exited;
+    gw?.close();
+    legacyGw?.close();
+    check(!fs.existsSync(manifest), "the discovery file outlived the viewer");
+    fs.rmSync(base, { recursive: true, force: true });
   }
-  check(!fs.existsSync(manifest), "the discovery file outlived the viewer");
   if (failures.length) {
     console.log("FAIL:\n  " + failures.join("\n  "));
     process.exit(1);

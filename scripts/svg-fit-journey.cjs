@@ -22,15 +22,10 @@ const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
-const { isolatedEnv } = require("./journey-home.cjs");
+const { freePort, isolatedEnv, listenLoopback } = require("./journey-home.cjs");
 const http = require("node:http");
 const pw = require(path.join(__dirname, "..", "editor", "node_modules", "playwright"));
 
-const port = 19861;
-// A second server stands for the web: it serves remote.svg to anyone and
-// private.svg only to a browser, as a site behind a sign-in would.
-const remotePort = 19862;
-const remoteBase = `http://127.0.0.1:${remotePort}`;
 const widths = [1886, 1400, 1100, 700];
 const gutter = 32;
 const tolerance = 1.5;
@@ -93,7 +88,7 @@ const diagrams = {
 };
 const fence = (lines) => ["```mermaid", ...lines, "```", ""];
 
-const markdown = [
+const markdown = (remoteBase) => [
   "# SVG fit journey",
   "",
   "Prose sets the reading column. ".repeat(20),
@@ -224,9 +219,9 @@ function measurePage({ gutter }) {
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vellum-svg-fit-"));
   const file = path.join(dir, "fit.md");
-  fs.writeFileSync(file, markdown);
   for (const [name, image] of Object.entries(images)) fs.writeFileSync(path.join(dir, name + ".svg"), image.body);
-  // The viewer fetches with Go's client; the browser does not.
+  // A second server stands for the web. It serves private.svg to the browser
+  // alone, identified by the difference from the viewer's Go client.
   const remote = http.createServer((req, res) => {
     const viewer = /Go-http-client/.test(req.headers["user-agent"] || "");
     if (req.url === "/remote.svg" || (req.url === "/private.svg" && !viewer)) {
@@ -237,7 +232,9 @@ function measurePage({ gutter }) {
     res.writeHead(401);
     res.end("sign in first");
   });
-  await new Promise((resolve) => remote.listen(remotePort, "127.0.0.1", resolve));
+  const remotePort = await listenLoopback(remote);
+  fs.writeFileSync(file, markdown(`http://127.0.0.1:${remotePort}`));
+  const port = await freePort();
   const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port], { stdio: "inherit", env: isolatedEnv({ HOME: path.join(dir, "home") }) });
   const failures = [];
   const seen = [];

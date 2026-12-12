@@ -32,32 +32,33 @@ verify-release:
 # when that server writes the user's served-folder list.
 NO_T3 = VELLUM_T3_ADDR=off
 ROOTS_CHECK = ./scripts/served-folder-list-check.sh
+JOURNEY_BUILD_DIR ?= /tmp
 
 test-table-headers:
-	go build -o /tmp/vellum-table-journey ./cmd/vellum
-	$(NO_T3) NODE_PATH=editor/node_modules VELLUM_BINARY=/tmp/vellum-table-journey $(ROOTS_CHECK) node scripts/table-header-journey.cjs
+	go build -o "$(JOURNEY_BUILD_DIR)/vellum-table-journey" ./cmd/vellum
+	$(NO_T3) NODE_PATH=editor/node_modules VELLUM_BINARY="$(JOURNEY_BUILD_DIR)/vellum-table-journey" $(ROOTS_CHECK) node scripts/table-header-journey.cjs
 
 # Requires `npm ci` in editor/, Chrome, and Playwright's Firefox
 # (`cd editor && npx playwright install firefox`). Firefox is the browser
 # that shows a table pushing the page into sideways scroll.
 test-table-layout:
-	go build -o /tmp/vellum-table-layout-journey ./cmd/vellum
-	$(NO_T3) VELLUM_BINARY=/tmp/vellum-table-layout-journey $(ROOTS_CHECK) node scripts/table-layout-journey.cjs
+	go build -o "$(JOURNEY_BUILD_DIR)/vellum-table-layout-journey" ./cmd/vellum
+	$(NO_T3) VELLUM_BINARY="$(JOURNEY_BUILD_DIR)/vellum-table-layout-journey" $(ROOTS_CHECK) node scripts/table-layout-journey.cjs
 
 # Requires `npm ci` in editor/, Chrome, Playwright's Firefox, and mmdc. SVG
 # images and diagrams are drawn as wide as the room allows and no larger
 # than their text warrants; a cached diagram's placeholder holds its box.
 test-svg-fit:
-	go build -o /tmp/vellum-svg-fit-journey ./cmd/vellum
-	$(NO_T3) VELLUM_BINARY=/tmp/vellum-svg-fit-journey $(ROOTS_CHECK) node scripts/svg-fit-journey.cjs
+	go build -o "$(JOURNEY_BUILD_DIR)/vellum-svg-fit-journey" ./cmd/vellum
+	$(NO_T3) VELLUM_BINARY="$(JOURNEY_BUILD_DIR)/vellum-svg-fit-journey" $(ROOTS_CHECK) node scripts/svg-fit-journey.cjs
 
 # Requires `npm ci` in editor/, Chrome, Playwright's Firefox, and mmdc. The
 # viewer's chrome in a real browser: the bar's name and title, the contents
 # panel's section tracking and narrow-window drawer, themes, dark diagrams,
 # the homepage link.
 test-chrome:
-	go build -o /tmp/vellum-chrome-journey ./cmd/vellum
-	$(NO_T3) VELLUM_BINARY=/tmp/vellum-chrome-journey $(ROOTS_CHECK) node scripts/viewer-chrome-journey.cjs
+	go build -o "$(JOURNEY_BUILD_DIR)/vellum-chrome-journey" ./cmd/vellum
+	$(NO_T3) VELLUM_BINARY="$(JOURNEY_BUILD_DIR)/vellum-chrome-journey" $(ROOTS_CHECK) node scripts/viewer-chrome-journey.cjs
 
 # Requires `npm ci` in editor/ (Playwright), Chrome, and node with katex and
 # mmdc. Opens hostile documents in the viewer and checks nothing they carry
@@ -65,15 +66,15 @@ test-chrome:
 # viewer's own features (theme, math, diagrams, editor) still work.
 .PHONY: test-viewer-security
 test-viewer-security:
-	go build -o /tmp/vellum-security-journey ./cmd/vellum
-	$(NO_T3) NODE_PATH=editor/node_modules VELLUM_BINARY=/tmp/vellum-security-journey $(ROOTS_CHECK) node scripts/viewer-security-journey.cjs
+	go build -o "$(JOURNEY_BUILD_DIR)/vellum-security-journey" ./cmd/vellum
+	$(NO_T3) NODE_PATH=editor/node_modules VELLUM_BINARY="$(JOURNEY_BUILD_DIR)/vellum-security-journey" $(ROOTS_CHECK) node scripts/viewer-security-journey.cjs
 
 # Requires `npm ci` in editor/, Chrome, Playwright's Firefox, and node with
 # katex and mmdc. The viewer as T3 Code shows it: in a sandboxed frame,
 # through a gateway that applies the rules of T3's plugin gateway.
 test-t3:
-	go build -o /tmp/vellum-t3-journey ./cmd/vellum
-	VELLUM_BINARY=/tmp/vellum-t3-journey $(ROOTS_CHECK) node scripts/viewer-t3-journey.cjs
+	go build -o "$(JOURNEY_BUILD_DIR)/vellum-t3-journey" ./cmd/vellum
+	VELLUM_BINARY="$(JOURNEY_BUILD_DIR)/vellum-t3-journey" $(ROOTS_CHECK) node scripts/viewer-t3-journey.cjs
 
 # Requires `npm ci` in editor/ and Chrome; drives the source editor end to
 # end (open, save, outside edits, conflict, close, theme, layout, offline).
@@ -81,5 +82,5 @@ test-t3:
 # commit viewer/editor/ when it changes.
 test-editor:
 	cd editor && npm run build
-	go build -o /tmp/vellum-editor-journey ./cmd/vellum
-	$(NO_T3) VELLUM_BINARY=/tmp/vellum-editor-journey $(ROOTS_CHECK) node editor/journey.cjs
+	go build -o "$(JOURNEY_BUILD_DIR)/vellum-editor-journey" ./cmd/vellum
+	$(NO_T3) VELLUM_BINARY="$(JOURNEY_BUILD_DIR)/vellum-editor-journey" $(ROOTS_CHECK) node editor/journey.cjs

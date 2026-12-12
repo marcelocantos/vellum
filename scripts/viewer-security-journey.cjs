@@ -16,23 +16,10 @@
 const { chromium } = require("playwright");
 const fs = require("node:fs");
 const http = require("node:http");
-const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { isolatedEnv } = require("./journey-home.cjs");
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const port = srv.address().port;
-      srv.close(() => resolve(port));
-    });
-  });
-}
+const { freePort, isolatedEnv, listenLoopback } = require("./journey-home.cjs");
 
 async function waitFor(fn, what, ms) {
   const deadline = Date.now() + (ms || 10000);
@@ -180,8 +167,8 @@ const PNG = Buffer.from(
     beaconHits.push(req.url);
     res.end();
   });
-  await new Promise((r) => beacon.listen(0, "127.0.0.1", r));
-  const beaconURL = "http://127.0.0.1:" + beacon.address().port + "/hit";
+  const beaconPort = await listenLoopback(beacon);
+  const beaconURL = "http://127.0.0.1:" + beaconPort + "/hit";
 
   const payloads = path.join(docs, "payloads.md");
   const features = path.join(docs, "features.md");

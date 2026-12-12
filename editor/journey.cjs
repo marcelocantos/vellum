@@ -16,10 +16,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { isolatedEnv } = require("../scripts/journey-home.cjs");
-
-const ADDR = "127.0.0.1:19851";
-const ORIGIN = "http://" + ADDR;
+const { freePort, isolatedEnv } = require("../scripts/journey-home.cjs");
 
 // Every scroll probe lands on a numbered token, so a position in the page
 // and one in the editor compare by number: filler paragraphs (A0…, B0…),
@@ -272,7 +269,9 @@ async function waitFor(fn, msg, ms = 5000) {
   const file = path.join(dir, "doc.md");
   fs.writeFileSync(file, fixture());
   fs.chmodSync(file, 0o640);
-  const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", ADDR], {
+  const addr = `127.0.0.1:${await freePort()}`;
+  const origin = "http://" + addr;
+  const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", addr], {
     stdio: "inherit",
     env: isolatedEnv({ HOME: dir }),
   });
@@ -281,7 +280,7 @@ async function waitFor(fn, msg, ms = 5000) {
   try {
     await waitFor(async () => {
       try {
-        return (await fetch(ORIGIN + "/healthz")).ok;
+        return (await fetch(origin + "/healthz")).ok;
       } catch (e) {
         return false;
       }
@@ -295,11 +294,11 @@ async function waitFor(fn, msg, ms = 5000) {
     const foreign = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     page.on("request", (r) => {
-      if (!r.url().startsWith(ORIGIN) && !r.url().startsWith("data:")) foreign.push(r.url());
+      if (!r.url().startsWith(origin) && !r.url().startsWith("data:")) foreign.push(r.url());
     });
     const mod = process.platform === "darwin" ? "Meta" : "Control";
 
-    await page.goto(ORIGIN + file);
+    await page.goto(origin + file);
     await page.waitForSelector(".vellum-article h2");
     await page.evaluate(() => (window.__journeyMarker = 1));
 

@@ -13,11 +13,9 @@ const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
-const { isolatedEnv } = require("./journey-home.cjs");
+const { freePort, isolatedEnv } = require("./journey-home.cjs");
 const pw = require(path.join(__dirname, "..", "editor", "node_modules", "playwright"));
 
-const port = 19845;
-const origin = "http://127.0.0.1:" + port;
 const title = "Chrome journey";
 const filler = "Filler prose so each section is taller than a line or two. ".repeat(12);
 const sections = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"];
@@ -70,6 +68,8 @@ function check(ok, message) {
   const plain = path.join(dir, "plain.md");
   fs.writeFileSync(doc, markdown);
   fs.writeFileSync(plain, "Just a paragraph.\n\nAnd another.\n");
+  const port = await freePort();
+  const origin = "http://127.0.0.1:" + port;
   const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port], { stdio: "inherit", env: isolatedEnv({ HOME: path.join(dir, "home") }) });
   try {
     for (const [name, opts] of [["chromium", { channel: "chrome" }], ["firefox", {}]]) {

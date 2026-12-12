@@ -17,7 +17,7 @@ import (
 
 // The gate line the tree ships. Evidence that still matches after
 // "windows" is deleted does not state this line.
-const claimedGateLine = "!gate: fmt vet test skip-census cli-contract windows"
+const claimedGateLine = "!gate: fmt vet test skip-census cli-contract windows journeys"
 
 // gateEvidenceRejectsFalseClaim fails when evidence stays true for a
 // gate line that is not the one the claim names. The old pattern was a
@@ -34,10 +34,11 @@ func gateEvidenceRejectsFalseClaim(evidenceRegex, gateLine string) error {
 		return fmt.Errorf("evidence does not match the gate line %q", gateLine)
 	}
 	falseLines := []string{
-		"!gate: fmt vet test skip-census cli-contract",     // windows deleted
-		"!gate: vet test skip-census cli-contract windows", // fmt deleted
-		"!gate: fmt vet test skip-census windows",          // cli-contract deleted
-		claimedGateLine + " extra",                         // a token added
+		"!gate: fmt vet test skip-census cli-contract",         // windows deleted
+		"!gate: vet test skip-census cli-contract windows",     // fmt deleted
+		"!gate: fmt vet test skip-census windows",              // cli-contract deleted
+		"!gate: fmt vet test skip-census cli-contract windows", // journeys deleted
+		claimedGateLine + " extra",                             // a token added
 	}
 	for _, line := range falseLines {
 		if re.MatchString(line) {
@@ -165,7 +166,7 @@ func TestHygieneEvidence_FailsWhenTheClaimIsFalse(t *testing.T) {
 		// The old evidence is this prefix. It matches the shipped line
 		// and the same line with windows deleted.
 		const old = `(?m)^!gate: fmt vet test skip-census cli-contract`
-		dropped := strings.TrimSuffix(line, " windows")
+		dropped := strings.Replace(line, " windows", "", 1)
 		re := regexp.MustCompile(old)
 		if dropped == line || !re.MatchString(line) || !re.MatchString(dropped) {
 			t.Fatal("negative control setup: the old gate evidence no longer matches a line that dropped windows")

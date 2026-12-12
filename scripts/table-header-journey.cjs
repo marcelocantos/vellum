@@ -4,17 +4,18 @@ const os=require('node:os');
 const path=require('node:path');
 const {spawn}=require('node:child_process');
 const {pathToFileURL}=require('node:url');
-const {isolatedEnv}=require('./journey-home.cjs');
+const {freePort,isolatedEnv}=require('./journey-home.cjs');
 (async()=>{
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vellum-table-header-'));
 const file=path.join(dir,'fixture.md');
 fs.writeFileSync(file,'# Table journey\n\nIntro\n\n| Heading A | Heading B |\n|---|---|\n'+Array.from({length:80},(_,i)=>`| Row ${i} | Value ${i} |`).join('\n')+'\n\n'+Array(80).fill('After table\n\n').join(''));
-const server=spawn(process.env.VELLUM_BINARY || './vellum',['serve-view','--addr','127.0.0.1:19843'],{env:isolatedEnv({HOME:path.join(dir,'home')})});
+const port=await freePort();
+const server=spawn(process.env.VELLUM_BINARY || './vellum',['serve-view','--addr',`127.0.0.1:${port}`],{stdio:'inherit',env:isolatedEnv({HOME:path.join(dir,'home')})});
 let browser;
 try {
 browser=await chromium.launch({headless:true,channel:'chrome'});
 const page=await browser.newPage();page.on('pageerror',e=>console.error(e));
-await page.goto('http://127.0.0.1:19843'+pathToFileURL(file).pathname);
+await page.goto(`http://127.0.0.1:${port}`+pathToFileURL(file).pathname);
 await page.waitForSelector('thead'); await page.waitForFunction(() => document.querySelector('thead').dataset.vellumPinOffset !== undefined);
 const measure=()=>page.evaluate(()=>{const t=document.querySelector('article table')||document.querySelector('.vellum-article table');const h=t.tHead.getBoundingClientRect();return {head:h.top,bottom:h.bottom,table:t.getBoundingClientRect().bottom,offset:Number(t.tHead.dataset.vellumPinOffset||0),top:document.querySelector('.vellum-scroll').getBoundingClientRect().top};});
 let m=await measure(); if(m.offset!==0)throw Error('Header moved before scrolling');

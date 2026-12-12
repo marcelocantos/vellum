@@ -1,10 +1,9 @@
 // Copyright 2026 Marcelo Cantos
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build !windows
-
-// Symlinks need Developer Mode or elevation on Windows; this file is the
-// symlink half of the served-roots tests.
+// Served-root tests, including paths that leave through a symlink.
+// This file builds on Windows so the Windows gate runs it. The gate VM
+// can create those symlinks; pdf_attack_test.go already does.
 
 package viewer
 
@@ -362,7 +361,9 @@ func TestServed_HomeDocumentAndGitWorkTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// os.UserHomeDir reads HOME on macOS and USERPROFILE on Windows.
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	homeDoc := filepath.Join(home, "notes.md")
 	mustWrite(t, homeDoc, "# Notes\n")
 	mustWrite(t, filepath.Join(home, "private.md"), "# "+secretBytes+"\n")

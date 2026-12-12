@@ -42,12 +42,12 @@ items:
   # ============================== CORRECTNESS =============================
   - id: correctness.tests
     dim: correctness
-    desc: cv gate (fmt, vet, VELLUM_REQUIRE_DEPS=1 -race, skip-census, CLI contract, windows) before every push to master and every release (local, Colossus macOS)
+    desc: cv gate (fmt, vet, VELLUM_REQUIRE_DEPS=1 -race, skip-census, CLI contract, windows, browser journeys) before every push to master and every release (local, Colossus macOS)
     state: enforced
     cadence: continuous
     enforce: blocking
     tier: 1
-    evidence: {file: {path: cvfile, matches: '(?m)^!gate: fmt vet test skip-census cli-contract windows$'}}
+    evidence: {file: {path: cvfile, matches: '(?m)^!gate: fmt vet test skip-census cli-contract windows journeys$'}}
 
   - id: correctness.macos-gate
     dim: correctness

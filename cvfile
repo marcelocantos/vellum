@@ -72,8 +72,26 @@ $binary: $gosrc go.mod go.sum
     $runner sh -c './$binary --version && ./$binary --help >/dev/null && ./$binary --help-agent | head -5 >/dev/null'
 
 # --- aggregate --------------------------------------------------------
+#
+# Browser journeys that can fail. Each Makefile target is a make goal
+# here and its exit status is the goal's status. gate_honesty_test.go
+# fails the suite when one of them is dropped or its failure is
+# swallowed (|| true, an ignore prefix, or an exit status that is not
+# the line's status).
 
-!gate: fmt vet test skip-census cli-contract windows
+!journeys:
+    JOURNEY_BUILD_DIR=$$(mktemp -d)
+    export JOURNEY_BUILD_DIR
+    trap 'rm -rf "$$JOURNEY_BUILD_DIR"' EXIT
+    $runner make test-table-headers
+    $runner make test-table-layout
+    $runner make test-svg-fit
+    $runner make test-chrome
+    $runner make test-viewer-security
+    $runner make test-t3
+    $runner make test-editor
+
+!gate: fmt vet test skip-census cli-contract windows journeys
     @echo "gate green"
 
 # Standing-invariants hook for bullseye convergence. Dirty tree warns
