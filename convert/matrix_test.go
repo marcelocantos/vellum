@@ -255,6 +255,8 @@ func TestFormatInferenceGrid(t *testing.T) {
 		// An output extension outranks the source-driven default.
 		{MediaFile, "out.html", "", FormatMarkdown, FormatHTML},
 		{MediaFile, "out.md", "", FormatMarkdown, FormatMarkdown},
+		{MediaFile, "out.rtf", "", FormatMarkdown, FormatRTF},
+		{MediaFileReference, "out.rtf", "", FormatMarkdown, FormatRTF},
 		{MediaFile, "out.pdf", "", "docx", FormatPDF},
 		{MediaFile, "deck.pptx", "", FormatMarkdown, FormatPPTX},
 		{MediaFileReference, "deck.pptx", "", FormatMarkdown, FormatPPTX},

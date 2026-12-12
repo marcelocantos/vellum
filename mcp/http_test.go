@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -82,8 +83,8 @@ func TestHTTPHandler_ConvertOverStreamableHTTP(t *testing.T) {
 		testdeps.Need(t, pandoc.Binary)
 		dir := t.TempDir()
 		in, out := filepath.Join(dir, "report.md"), filepath.Join(dir, "report.out")
-		const marker = "MCP RTF fixture"
-		if err := os.WriteFile(in, []byte("**"+marker+"**\n"), 0o644); err != nil {
+		const source = "**MCP bold fixture** and *MCP italic fixture*."
+		if err := os.WriteFile(in, []byte(source+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{
@@ -103,8 +104,16 @@ func TestHTTPHandler_ConvertOverStreamableHTTP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.HasPrefix(rtf, []byte(`{\rtf`)) || !bytes.Contains(rtf, []byte(marker)) {
-			t.Fatalf("output is missing the RTF signature or fixture text: %q", rtf)
+		if !bytes.HasPrefix(rtf, []byte(`{\rtf`)) {
+			t.Fatalf("output is missing the RTF signature: %q", rtf)
+		}
+		roundTrip, err := exec.Command(pandoc.Binary, "-f", "rtf", "-t", "gfm", out).CombinedOutput()
+		if err != nil {
+			t.Fatalf("pandoc round-trip: %v\n%s", err, roundTrip)
+		}
+		line, _, _ := strings.Cut(string(roundTrip), "\n")
+		if strings.TrimSuffix(line, "\r") != source {
+			t.Errorf("MCP RTF round-trip missing Markdown line %q:\n%s", source, roundTrip)
 		}
 	})
 }

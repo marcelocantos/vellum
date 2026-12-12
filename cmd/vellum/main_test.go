@@ -240,10 +240,10 @@ func TestRun_RTFByOutputExtension(t *testing.T) {
 			if err != nil {
 				t.Fatalf("pandoc round-trip: %v\n%s", err, roundTrip)
 			}
-			for _, want := range []string{"**bold phrase**", "*italic phrase*"} {
-				if !bytes.Contains(roundTrip, []byte(want)) {
-					t.Errorf("round-trip lost %q:\n%s", want, roundTrip)
-				}
+			line, _, _ := strings.Cut(string(roundTrip), "\n")
+			const want = "A **bold phrase** and an *italic phrase*."
+			if strings.TrimSuffix(line, "\r") != want {
+				t.Errorf("round-trip missing Markdown line %q:\n%s", want, roundTrip)
 			}
 		})
 	}
