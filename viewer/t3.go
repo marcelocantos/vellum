@@ -389,12 +389,21 @@ func (s *Server) t3Activate(ctx context.Context, frame *t3Frame) t3Result {
 	if !frame.Client.Local {
 		return res
 	}
+	if !s.openablePath(abs) {
+		return res
+	}
+	code, err := s.issueOpenCode(abs)
+	if err != nil {
+		return res
+	}
 	open := s.OpenURL
 	if open == nil {
 		open = openPath
 	}
 	opened := make(chan error, 1)
-	go func() { opened <- open(s.authorizedViewURL(abs)) }()
+	go func() {
+		opened <- open(ViewURL(s.Origin(), abs) + "?" + openQueryKey + "=" + code)
+	}()
 	select {
 	case err := <-opened:
 		res.Activate.Handled = err == nil
@@ -649,7 +658,10 @@ func (s *Server) t3Advertise(ln net.Addr) (remove func(), err error) {
 	body = append(body, '\n')
 	name := strings.ReplaceAll(T3PluginID, "/", "+") + "+" + port + ".json"
 	path := filepath.Join(dir, name)
-	if err := writeCredentialFile(path, body); err != nil {
+	s.openMu.Lock()
+	err = writeCredentialFile(path, body, &s.t3ManifestFileInfo)
+	s.openMu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	return func() {

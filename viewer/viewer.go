@@ -110,12 +110,12 @@ func View(ctx context.Context, inputPath string, opts *ViewOptions) (opened stri
 	}
 
 	if opts.Format != FormatPDF {
-		return viewHTML(absInput, opts)
+		return viewHTML(ctx, absInput, opts)
 	}
 	return viewPDF(ctx, absInput, info, opts)
 }
 
-func viewHTML(absInput string, opts *ViewOptions) (string, error) {
+func viewHTML(ctx context.Context, absInput string, opts *ViewOptions) (string, error) {
 	origin := opts.ViewBaseURL
 	if origin == "" {
 		origin = DefaultViewOrigin()
@@ -128,18 +128,29 @@ func viewHTML(absInput string, opts *ViewOptions) (string, error) {
 		return "", fmt.Errorf("view server not reachable at %s: %w", origin, err)
 	}
 	u := ViewURL(origin, absInput)
-	token, err := readOpenToken(opts.CacheDir)
-	if err != nil {
-		return "", err
+	launchURL := u
+	var code string
+	if isMarkdownPath(absInput) {
+		token, err := readOpenToken(opts.CacheDir)
+		if err != nil {
+			return "", err
+		}
+		code, err = requestOpenCode(ctx, origin, absInput, token)
+		if err != nil {
+			return "", err
+		}
+		launchURL += "?" + openQueryKey + "=" + code
 	}
-	launchURL := u + "?" + openQueryKey + "=" + token
 	openFn := opts.Open
 	if openFn == nil {
 		openFn = openPath
 	}
 	if err := openFn(launchURL); err != nil {
 		// The platform opener may include its argument in its diagnostics.
-		detail := strings.ReplaceAll(err.Error(), token, "[redacted]")
+		detail := err.Error()
+		if code != "" {
+			detail = strings.ReplaceAll(detail, code, "[redacted]")
+		}
 		return u, fmt.Errorf("opening %s: %s", u, detail)
 	}
 	return u, nil

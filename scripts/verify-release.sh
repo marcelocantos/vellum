@@ -161,13 +161,15 @@ else bad "mcp docx→md" "${r:0:300}"; fi
 
 # --- 5. viewer on the release port ---------------------------------------
 # The release viewer writes its launch secret where vellum view reads it.
-# The curl below is that open: the secret, plus the headers a browser
-# sends for a top-level navigation. Headers alone do not grant the folder.
+# Authenticate code issuance through curl's stdin, then redeem the code
+# with the headers a browser sends for a top-level navigation.
 TOKEN_FILE="${HOME}/.local/state/vellum-release/home/Library/Caches/vellum/view/open-token"
 token="$(tr -d '[:space:]' < "$TOKEN_FILE" 2>/dev/null || true)"
+open_code="$(printf 'Authorization: Bearer %s\n' "$token" |
+	curl -fsS -m 5 -X POST --get --data-urlencode "path=$W/doc.md" -H @- "http://$ADDR/_vellum/open")"
 view="$(curl -sL -o view.html -w '%{http_code} %{url_effective}' -m 60 \
 	-H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document' \
-	"http://$ADDR$W/doc.md?open=${token}")"
+	"http://$ADDR$W/doc.md?open=${open_code}")"
 code="${view%% *}"
 if [[ "$code" == 200 ]] && m="$(has view.html "Verify Release Fixture" tableCellOmega "/_vellum/katex/")" &&
 	! grep -qE 'https?://[^"]*(jsdelivr|unpkg|cdnjs)' view.html; then

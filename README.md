@@ -247,8 +247,10 @@ as written.
 
 The viewer serves only the folders you open documents from. Opening a
 Markdown document from outside the browser page (`vellum view`,
-double-clicking it in Finder, `open` on its URL, typing or bookmarking
-that URL) serves the git work tree it is in, or else its folder. Opening
+double-clicking it in Finder, or clicking a local T3 link) serves the
+git work tree it is in, or else its folder. The browser session that
+opened it can also serve folders by opening a Markdown URL directly
+from the address bar or a bookmark. Opening
 any other kind of file does not; a document directly in your home folder (or
 a filesystem root) serves only itself. Links, images and requests a page
 makes reach only what is already served: anything else, including a
@@ -264,7 +266,7 @@ To skip that, list folders the viewer always serves in `config.yaml`
 viewer:
   folders:
     - ~/work        # this folder and everything beneath it
-    # - /           # everything: turns the rule off
+    # - /           # all folders except the viewer's private state
 ```
 
 Nothing in a listed folder needs opening first: links between
@@ -273,7 +275,10 @@ that does not exist on this machine is skipped, so one file can serve
 several machines. Restart the viewer after editing it
 (`brew services restart vellum`). The cost: any document you view can
 link to, and show images from, any file in a listed folder. Documents
-still cannot run script.
+still cannot run script. The browser and T3 document routes exclude the
+view cache and T3 discovery directory, even when a served folder
+contains them. They also refuse symlinks and hard links to the
+launch credentials.
 
 Served folders are remembered (the newest 64) so open tabs survive a
 restart of the server. The same process hosts
@@ -335,6 +340,11 @@ view port plus one on macOS and is off elsewhere. `--t3-addr host:port` or
 what a card needs: no `/mcp`, no clipboard, no homepage. The viewer
 grants a new folder when T3 requests the link card over its authenticated
 connection.
+
+For a local browser launch, the platform opener receives a code for the
+selected document. The code can be exchanged only once and expires after
+10 seconds, limiting what someone can reuse from the opener's process
+arguments. The viewer redirects to the document URL before rendering.
 
 ## MCP server
 

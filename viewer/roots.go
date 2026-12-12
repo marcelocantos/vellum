@@ -20,7 +20,7 @@ import (
 
 // The viewer serves only files inside the folders it serves: Server.Roots,
 // plus folders granted by an authorized open. On the view listener that
-// is a top-level navigation carrying the per-launch secret (open_auth.go).
+// is a top-level navigation with an exchange code or the session cookie.
 // On the T3 listener it is a link request on the WebSocket opened at the
 // advertised URL, which carries its own per-launch credential. A browser
 // page's links, images and fetches reach only what is already served.
@@ -28,7 +28,8 @@ import (
 // Every route that takes a path resolves it (symlinks and "..") and
 // compares the result with the resolved roots, then opens it through
 // os.Root, which refuses to leave the root even if the path changes on
-// disk after the check.
+// disk after the check. Private state is excluded even inside a served
+// root, and opened descriptors are checked against the credential inodes.
 
 // errOutsideRoots is shown to the reader as the body of a 403, so it says
 // what makes a folder served. A reload repeats the request as it was first
@@ -194,6 +195,9 @@ func (s *Server) loadGrantsLocked() {
 
 // grant serves the root of doc from now on (see rootFor) and persists it.
 func (s *Server) grant(doc string) error {
+	if !s.openablePath(doc) {
+		return errOutsideRoots
+	}
 	root, err := rootFor(doc)
 	if err != nil {
 		return err
@@ -228,7 +232,7 @@ func (s *Server) grant(doc string) error {
 // no root contains it; a path that cannot be resolved counts as outside.
 func (s *Server) confine(p string) (dir, rel string, err error) {
 	resolved, err := resolvePath(p)
-	if err != nil {
+	if err != nil || s.privateState(resolved, nil) {
 		return "", "", errOutsideRoots
 	}
 	for _, r := range s.servedRoots() {
@@ -252,7 +256,7 @@ func (s *Server) confine(p string) (dir, rel string, err error) {
 // served file in it), so its listing reveals only served names.
 func (s *Server) dirServed(dir string) bool {
 	resolved, err := resolvePath(dir)
-	if err != nil {
+	if err != nil || s.privateState(resolved, nil) {
 		return false
 	}
 	for _, r := range s.servedRoots() {
@@ -263,10 +267,62 @@ func (s *Server) dirServed(dir string) bool {
 	return false
 }
 
-// checkServed is confine for routes that only need the verdict.
+// checkServed also refuses aliases to credential inodes for routes
+// that may return cached results without opening the requested path.
 func (s *Server) checkServed(p string) error {
-	_, _, err := s.confine(p)
-	return err
+	if _, _, err := s.confine(p); err != nil {
+		return err
+	}
+	info, err := os.Stat(p)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return errOutsideRoots
+	}
+	if s.privateState("", info) {
+		return errOutsideRoots
+	}
+	return nil
+}
+
+// openablePath checks private state independently of whether p already
+// lies in a served root. It allows a missing document to become a waiting page.
+func (s *Server) openablePath(p string) bool {
+	resolved, err := resolvePath(p)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(resolved)
+	return (err == nil || errors.Is(err, fs.ErrNotExist)) && !s.privateState(resolved, info)
+}
+
+func (s *Server) privateState(resolved string, info os.FileInfo) bool {
+	if info != nil {
+		s.openMu.Lock()
+		private := (s.openTokenFileInfo != nil && os.SameFile(info, s.openTokenFileInfo)) ||
+			(s.t3ManifestFileInfo != nil && os.SameFile(info, s.t3ManifestFileInfo))
+		s.openMu.Unlock()
+		if private {
+			return true
+		}
+	}
+	if resolved == "" {
+		return false
+	}
+	cache, cacheErr := resolveCacheDir(s.CacheDir)
+	plugins, pluginErr := t3PluginDir()
+	if cacheErr != nil || pluginErr != nil {
+		return true
+	}
+	for _, dir := range []string{cache, plugins} {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return true
+		}
+		root, err := resolvePath(abs)
+		if err != nil || (servedRoot{Path: root}).contains(resolved) {
+			return true
+		}
+	}
+	return false
 }
 
 // openServed opens p for reading, inside a served root. os.Root walks
@@ -288,6 +344,15 @@ func (s *Server) openServed(p string) (*os.File, error) {
 	f, err := root.Open(rel)
 	if err != nil {
 		return nil, s.servedError(p, err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if s.privateState("", info) {
+		_ = f.Close()
+		return nil, errOutsideRoots
 	}
 	return f, nil
 }
@@ -378,6 +443,9 @@ func (s *Server) writeServedIf(p string, data []byte, check func() error) (os.Fi
 	defer root.Close()
 	mode := os.FileMode(0o644)
 	if info, err := root.Stat(rel); err == nil {
+		if s.privateState("", info) {
+			return nil, errOutsideRoots
+		}
 		mode = info.Mode().Perm()
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, s.servedError(p, err)
@@ -414,6 +482,10 @@ func (s *Server) writeServedIf(p string, data []byte, check func() error) (os.Fi
 			_ = root.Remove(tmp)
 			return nil, err
 		}
+	}
+	if !s.openablePath(filepath.Join(dir, rel)) {
+		_ = root.Remove(tmp)
+		return nil, errOutsideRoots
 	}
 	if err := root.Rename(tmp, rel); err != nil {
 		_ = root.Remove(tmp)

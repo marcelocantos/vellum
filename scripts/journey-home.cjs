@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const net = require("node:net");
+const { fileURLToPath } = require("node:url");
 
 function isolatedEnv({ HOME: home, ...extra }) {
   return Object.assign({}, process.env, {
@@ -70,8 +71,35 @@ async function readOpenToken(home) {
   }
 }
 
-function withOpenToken(url, token) {
-  return url + (url.includes("?") ? "&" : "?") + "open=" + token;
+async function withOpenCode(url, token) {
+  const target = new URL(url);
+  const prepare = new URL("/_vellum/open", target);
+  prepare.searchParams.set("path", fileURLToPath("file://" + target.pathname));
+  const response = await fetch(prepare, {
+    method: "POST",
+    headers: { authorization: "Bearer " + token },
+    redirect: "error",
+  });
+  if (!response.ok) throw new Error("could not prepare the browser open: HTTP " + response.status);
+  const code = await response.text();
+  if (!/^[0-9a-f]{64}$/.test(code)) throw new Error("invalid browser open code");
+  target.searchParams.set("open", code);
+  return target.href;
 }
 
-module.exports = { freePort, isolatedEnv, listenLoopback, openTokenFile, readOpenToken, withOpenToken };
+// Substitute only the platform opener. The viewer and CLI still run
+// normally, and Playwright can navigate to what the opener received.
+function captureBrowserOpen(dir) {
+  fs.mkdirSync(dir);
+  const argsFile = path.join(dir, "arguments");
+  fs.writeFileSync(path.join(dir, "open"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$VELLUM_TEST_OPENER_ARGS"\n', { mode: 0o700 });
+  return {
+    argsFile,
+    env: {
+      PATH: dir + path.delimiter + process.env.PATH,
+      VELLUM_TEST_OPENER_ARGS: argsFile,
+    },
+  };
+}
+
+module.exports = { captureBrowserOpen, freePort, isolatedEnv, listenLoopback, openTokenFile, readOpenToken, withOpenCode };

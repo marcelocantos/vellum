@@ -11,7 +11,9 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -192,6 +194,136 @@ func TestServed_EveryRouteRefusesPathsOutsideItsRoots(t *testing.T) {
 	}
 	if code, _ := pageRequest(t, http.MethodPost, ts.URL+ChromeRevealPath+"?path="+escaped(f.note)); code != http.StatusOK || len(revealed) != 1 {
 		t.Errorf("reveal of the note: %d (%v)", code, revealed)
+	}
+}
+
+func TestServed_PrivateStateInsideServedRoot(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "cache")
+	data := filepath.Join(root, "data")
+	swap := filepath.Join(root, "swap.txt")
+	openTokenPath := filepath.Join(cache, openTokenFile)
+	t.Setenv("XDG_DATA_HOME", data)
+	s := &Server{
+		CacheDir:       cache,
+		Roots:          []string{root},
+		Reveal:         func(string) error { t.Error("revealed private state"); return nil },
+		WriteClipboard: func(string) error { t.Error("copied private state"); return nil },
+		ConvertPDF: func(context.Context, string, string) error {
+			t.Error("converted private state")
+			return nil
+		},
+		beforeOpen: func(p string) {
+			if p == swap {
+				if err := os.Remove(swap); err != nil {
+					t.Error(err)
+				} else if err := os.Symlink(openTokenPath, swap); err != nil {
+					t.Error(err)
+				}
+			}
+		},
+	}
+	view := startTestServer(t, s)
+	t3 := httptest.NewServer(s.T3Handler())
+	t.Cleanup(t3.Close)
+	remove, err := s.t3Advertise(t3.Listener.Addr().(*net.TCPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(remove)
+	plugins, err := t3PluginDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(plugins)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected one isolated T3 manifest, got %d entries: %v", len(entries), err)
+	}
+	token, err := s.ensureOpenToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t3TokenValue := strings.TrimPrefix(s.t3EndpointPath(), T3PluginPath+"/")
+
+	for _, credential := range []struct{ name, path string }{
+		{"browser", openTokenPath},
+		{"T3", filepath.Join(plugins, entries[0].Name())},
+	} {
+		t.Run(credential.name, func(t *testing.T) {
+			cred := credential.path
+			// Every alias stays within the served root. Use .md and .png
+			// so extension checks cannot stand in for credential checks.
+			mdLink := filepath.Join(root, credential.name+"-symlink.md")
+			mdHard := filepath.Join(root, credential.name+"-hardlink.md")
+			imageHard := filepath.Join(root, credential.name+"-hardlink.png")
+			dirLink := filepath.Join(root, credential.name+"-directory")
+			mustSymlink(t, cred, mdLink)
+			mustSymlink(t, filepath.Dir(cred), dirLink)
+			for _, alias := range []string{mdHard, imageHard} {
+				if err := os.Link(cred, alias); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertRefused := func(method, target string) {
+				t.Helper()
+				code, body := pageRequest(t, method, target)
+				if code != http.StatusForbidden {
+					t.Errorf("%s %s: status %d, want 403", method, target, code)
+				}
+				if strings.Contains(body, token) || strings.Contains(body, t3TokenValue) {
+					t.Errorf("%s %s returned a launch credential", method, target)
+				}
+			}
+			for _, p := range []string{cred, filepath.Join(dirLink, filepath.Base(cred)), imageHard} {
+				assertRefused(http.MethodGet, ViewURL(view.URL, p))
+				assertRefused(http.MethodHead, ViewURL(view.URL, p))
+			}
+			assertRefused(http.MethodGet, t3.URL+t3FilePrefix+t3Token(imageHard))
+			for _, p := range []string{mdLink, mdHard} {
+				q := "?path=" + url.QueryEscape(p)
+				assertRefused(http.MethodGet, ViewURL(view.URL, p))
+				assertRefused(http.MethodGet, t3.URL+t3DocPrefix+t3Token(p))
+				for _, route := range []struct{ method, path, extra string }{
+					{http.MethodGet, ChromeEditPath, ""},
+					{http.MethodPut, ChromeEditPath, ""},
+					{http.MethodPost, ChromeTaskTogglePath, "&index=0&line=1&checked=0"},
+					{http.MethodGet, ChromeWatchPath, ""},
+					{http.MethodGet, ChromeFragmentPath, "&id=0123456789abcdef"},
+				} {
+					for _, listener := range []string{view.URL, t3.URL} {
+						assertRefused(route.method, listener+route.path+q+route.extra)
+					}
+				}
+				assertRefused(http.MethodGet, view.URL+ChromePDFPath+q)
+				assertRefused(http.MethodPost, view.URL+ChromeClipboardPath+q)
+				assertRefused(http.MethodPost, view.URL+ChromeRevealPath+q)
+				assertRefused(http.MethodGet, view.URL+ChromeSVGFitPath+q+"&src=https://example.com/test.svg")
+				resp, err := http.DefaultClient.Do(prepareOpenRequest(t, view.URL, p, token))
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusForbidden {
+					t.Errorf("prepared a browser open for a private file: status %d", resp.StatusCode)
+				}
+				t3Fixture := &t3Fixture{s: s, ts: t3}
+				if reply := t3Fixture.ask(t, linkRequest("private", p))[0]; reply["ok"] != false {
+					t.Error("granted a private file over the T3 control connection")
+				}
+			}
+		})
+	}
+
+	// An in-root path replaced between confinement and opening still
+	// must not return the credential from the descriptor actually opened.
+	mustWrite(t, swap, "ordinary file")
+	if code, body := pageRequest(t, http.MethodGet, ViewURL(view.URL, swap)); code != http.StatusForbidden || strings.Contains(body, token) {
+		t.Errorf("private credential after an in-root swap: status %d, want 403", code)
+	}
+	normal := filepath.Join(root, "normal.md")
+	mustWrite(t, normal, "# Normal document\n")
+	if code, _ := pageRequest(t, http.MethodGet, ViewURL(view.URL, normal)); code != http.StatusOK {
+		t.Errorf("ordinary document in the parent root: status %d, want 200", code)
 	}
 }
 

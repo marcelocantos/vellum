@@ -19,7 +19,8 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { freePort, isolatedEnv, listenLoopback, readOpenToken, withOpenToken } = require("./journey-home.cjs");
+const { once } = require("node:events");
+const { freePort, isolatedEnv, listenLoopback, readOpenToken, withOpenCode } = require("./journey-home.cjs");
 
 async function waitFor(fn, what, ms) {
   const deadline = Date.now() + (ms || 10000);
@@ -222,7 +223,7 @@ const PNG = Buffer.from(
     });
 
     // 1. A document full of payloads: nothing runs, the viewer still does.
-    await page.goto(withOpenToken(origin + payloads, token));
+    await page.goto(await withOpenCode(origin + payloads, token));
     await page.waitForSelector(".vellum-article h1");
     await page.waitForFunction(() => document.querySelectorAll("#vellum-toc-nav a").length > 0);
     // Give image errors, toggles and refreshes time to fire, then provoke
@@ -324,7 +325,7 @@ const PNG = Buffer.from(
     const [outResp] = await Promise.all([page.waitForNavigation(), page.click('a[href$="outside.md"]')]);
     check(outResp && outResp.status() === 403, "a link out of the served folder was served: " + (outResp && outResp.status()));
     check(!(await page.content()).includes("SECRET-OUTSIDE"), "outside document content shown after a link");
-    const direct = await page.goto(withOpenToken(origin + path.join(root, "outside.md"), token));
+    const direct = await page.goto(await withOpenCode(origin + path.join(root, "outside.md"), token));
     check(direct.status() === 200, "opening the outside document directly: " + direct.status());
 
     // 5. A linked HTML page opens sandboxed: no script, opaque origin.
@@ -488,8 +489,12 @@ const PNG = Buffer.from(
     await open.close();
   } finally {
     await browser.close();
-    server.kill();
-    if (server2) server2.kill();
+    await Promise.all([server, server2].filter(Boolean).map(async (child) => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const exited = once(child, "exit");
+      child.kill();
+      await exited;
+    }));
     beacon.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }

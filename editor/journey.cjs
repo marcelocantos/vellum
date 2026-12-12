@@ -16,7 +16,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { freePort, isolatedEnv, readOpenToken, withOpenToken } = require("../scripts/journey-home.cjs");
+const { freePort, isolatedEnv, readOpenToken, withOpenCode } = require("../scripts/journey-home.cjs");
 
 // Every scroll probe lands on a numbered token, so a position in the page
 // and one in the editor compare by number: filler paragraphs (A0…, B0…),
@@ -299,7 +299,7 @@ async function waitFor(fn, msg, ms = 5000) {
     });
     const mod = process.platform === "darwin" ? "Meta" : "Control";
 
-    await page.goto(withOpenToken(origin + file, token));
+    await page.goto(await withOpenCode(origin + file, token));
     await page.waitForSelector(".vellum-article h2");
     await page.evaluate(() => (window.__journeyMarker = 1));
 

@@ -12,8 +12,9 @@
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
-const { spawn } = require("node:child_process");
-const { freePort, isolatedEnv, readOpenToken, withOpenToken } = require("./journey-home.cjs");
+const { spawn, spawnSync } = require("node:child_process");
+const { once } = require("node:events");
+const { captureBrowserOpen, freePort, isolatedEnv, readOpenToken, withOpenCode } = require("./journey-home.cjs");
 const pw = require(path.join(__dirname, "..", "editor", "node_modules", "playwright"));
 
 const title = "Chrome journey";
@@ -64,27 +65,44 @@ function check(ok, message) {
 
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vellum-chrome-journey-"));
-  const doc = path.join(dir, "journey.md");
-  const plain = path.join(dir, "plain.md");
-  fs.writeFileSync(doc, markdown);
-  fs.writeFileSync(plain, "Just a paragraph.\n\nAnd another.\n");
   const port = await freePort();
   const origin = "http://127.0.0.1:" + port;
   const home = path.join(dir, "home");
-  const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port], { stdio: "inherit", env: isolatedEnv({ HOME: home }) });
+  const opener = captureBrowserOpen(path.join(dir, "opener"));
+  const env = isolatedEnv({ HOME: home, VELLUM_VIEW_ADDR: "127.0.0.1:" + port, ...opener.env });
+  const vellum = process.env.VELLUM_BINARY || "./vellum";
+  const server = spawn(vellum, ["serve-view", "--addr", env.VELLUM_VIEW_ADDR], { stdio: "inherit", env });
+  const exited = once(server, "exit");
   try {
     const token = await readOpenToken(home);
     for (const [name, opts] of [["chromium", { channel: "chrome" }], ["firefox", {}], ["webkit", {}]]) {
+      const folder = path.join(dir, name);
+      const doc = path.join(folder, "journey.md");
+      const plain = path.join(folder, "plain.md");
+      fs.mkdirSync(folder);
+      fs.writeFileSync(doc, markdown);
+      fs.writeFileSync(plain, "Just a paragraph.\n\nAnd another.\n");
       const browser = await pw[name].launch({ headless: true, ...opts });
       try {
         const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
         page.on("pageerror", (e) => failures.push(`${name}: page error ${e.message}`));
+        const denied = await fetch(origin + doc);
+        check(denied.status === 403, `${name}: the fresh CLI folder was already served`);
         for (let attempt = 0; ; attempt++) {
           try {
-            const response = await page.goto(withOpenToken(origin + doc, token));
-            check(!page.url().includes("open="), `${name}: the secret stayed in the address bar`);
-            check(!(await response.request().headerValue("referer") || "").includes(token),
-              `${name}: the redirect leaked the secret in Referer`);
+            const cli = spawnSync(vellum, ["view", doc], { env, encoding: "utf8", timeout: 5000 });
+            if (cli.error) throw cli.error;
+            if (cli.status !== 0) throw new Error("vellum view exited with status " + cli.status);
+            const launch = fs.readFileSync(opener.argsFile, "utf8").trim();
+            const code = new URL(launch).searchParams.get("open");
+            check(/^[0-9a-f]{64}$/.test(code || "") && !launch.includes(token),
+              `${name}: the CLI opener did not receive an exchange URL`);
+            const output = cli.stdout + cli.stderr;
+            check(!output.includes(token) && code && !output.includes(code), `${name}: CLI output included launch authorization`);
+            const response = await page.goto(launch);
+            check(!page.url().includes("open="), `${name}: the open code stayed in the address bar`);
+            check(code && !(await response.request().headerValue("referer") || "").includes(code),
+              `${name}: the redirect leaked the open code in Referer`);
             break;
           } catch (e) {
             if (attempt >= 50) throw e;
@@ -206,7 +224,7 @@ function check(ok, message) {
         await page.click(".vellum-home");
         await page.waitForSelector("#recent");
         check(new URL(page.url()).pathname === "/", `${name}: the mark opened ${page.url()}`);
-        await page.click(`#recent a:has-text("${title}")`);
+        await page.click(`#recent a[href$="/${name}/journey.md"]`);
         await page.waitForSelector(".vellum-article h1");
         check(decodeURI(new URL(page.url()).pathname).endsWith("journey.md"), `${name}: the homepage row opened ${page.url()}`);
 
@@ -242,7 +260,7 @@ function check(ok, message) {
 
         // A document without headings has no panel and no toggle.
         await page.setViewportSize({ width: 1440, height: 900 });
-        await page.goto(withOpenToken(origin + plain, token));
+        await page.goto(await withOpenCode(origin + plain, token));
         await page.goBack();
         check(!page.url().includes("open="), `${name}: browser back navigation exposed the secret`);
         await page.goForward();
@@ -277,13 +295,14 @@ function check(ok, message) {
     }
   } finally {
     server.kill();
+    await exited;
     fs.rmSync(dir, { recursive: true, force: true });
   }
   if (failures.length) {
     failures.forEach((f) => console.error("FAIL: " + f));
     process.exitCode = 1;
   } else {
-    console.log("PASS: chrome, firefox and webkit: bar, contents panel, themes, dark diagrams, homepage, narrow window, fresh folder from the launch secret and not without it");
+    console.log("PASS: chrome, firefox and webkit: bar, contents panel, themes, dark diagrams, homepage, narrow window, fresh folder through vellum view and refusal without browser authorization");
   }
 })().catch((e) => {
   console.error(e);

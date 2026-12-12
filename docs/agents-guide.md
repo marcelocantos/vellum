@@ -476,23 +476,25 @@ already work with files and `convert`.
   frames and every action route (`/mcp`, clipboard, reveal, task-toggle,
   edit) get 403 (🎯T57).
   **Served folders.** The server serves only folders a Markdown document
-  was opened from. `vellum view` (and the macOS file handler, which calls
-  it) opens the document's URL with a per-launch secret. The viewer checks
-  that secret, grants the git work tree the document is in, or else its
-  folder, and redirects so the secret leaves the address bar, leaving an
-  HttpOnly cookie for that browser. A later typed URL or bookmark in the
-  same browser grants another folder. A link, a reload of a page reached
-  by a link, `curl`, and a request that only forges fetch metadata do not.
+  was opened from. `vellum view` and the macOS file handler request a
+  document-bound open code using a per-launch secret. Local T3 activation
+  also issues a code. The platform opener receives that single-use code,
+  which expires after 10 seconds. When the browser redeems it, the viewer
+  grants the document's git work tree or folder, then redirects to the
+  document URL and sets an HttpOnly cookie. A later typed URL or bookmark
+  in that browser grants another folder. A link, a link reload and a
+  request that only forges fetch metadata never grant a folder.
   Only a Markdown URL does this: opening an image, SVG, HTML or PDF URL
   from a folder not yet served gets 403, as does anything a page links to
   or loads from such a folder, so open a Markdown document from that folder
   first. Each server keeps its own list (the newest 64, kept across
-  restarts). The secret is a file of mode 0600 in the view cache; it is
-  not something to put on a URL by hand.
+  restarts). The secret is a file of mode 0600 in the view cache. The
+  viewer excludes its cache and T3 discovery directories from document
+  serving and refuses symlinks and hard links to its credentials.
   The user can opt out: `viewer.folders` in `config.yaml` lists folders
   served from the start with everything beneath them (`~` is the home
-  folder, `/` is everything; a folder missing on this machine is
-  skipped; a path that is not absolute stops `serve-view`). It is read
+  folder and `/` serves all folders except private viewer state).
+  Missing folders are skipped. A relative path stops `serve-view`. The list is read
   when `serve-view` starts. Do not add it for the user unasked: it lets
   any viewed document link to and load files from those folders.
 - `vellum view <file.md>` / `vellum --open <file.md>` — open the file

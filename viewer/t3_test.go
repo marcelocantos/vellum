@@ -194,7 +194,7 @@ func TestT3_BrowserCookieDoesNotAuthorizeSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := &http.Client{Jar: jar}
-	resp, err := client.Do(openNavigation(t, ViewURL(view.URL, browserDoc)+"?"+openQueryKey+"="+token))
+	resp, err := client.Do(openNavigation(t, prepareTestOpen(t, f.s, view.URL, browserDoc)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +496,8 @@ func activateRequest(id, path string, local bool) string {
 // T3 shows the card. Neither grants a folder on the T3 listener.
 func TestT3_ActivateOpensHereAndDeclinesElsewhere(t *testing.T) {
 	f := newT3Fixture(t)
-	f.s.Addr = "127.0.0.1:18999"
+	view := startTestServer(t, f.s)
+	f.s.Addr = strings.TrimPrefix(view.URL, "http://")
 	var opened []string
 	fail := false
 	f.s.OpenURL = func(u string) error {
@@ -523,9 +524,11 @@ func TestT3_ActivateOpensHereAndDeclinesElsewhere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "http://127.0.0.1:18999" + pathURL(f.doc) + "?" + openQueryKey + "=" + token
-	if handled(a) != true || len(opened) != 1 || opened[0] != want {
-		t.Fatalf("a click here: %v, opened %v; want handled and %s", a, opened, want)
+	want := ViewURL(view.URL, f.doc) + "?" + openQueryKey + "="
+	t3Credential := strings.TrimPrefix(f.s.t3EndpointPath(), T3PluginPath+"/")
+	if handled(a) != true || len(opened) != 1 || !strings.HasPrefix(opened[0], want) ||
+		strings.Contains(opened[0], token) || strings.Contains(opened[0], t3Credential) {
+		t.Fatal("a click here did not open the document with a credential-free exchange URL")
 	}
 	// An open that fails is a decline: the reader still gets the card.
 	fail = true
@@ -540,6 +543,14 @@ func TestT3_ActivateOpensHereAndDeclinesElsewhere(t *testing.T) {
 	}
 	if err := f.s.checkServed(f.doc); err == nil {
 		t.Fatal("an activate request granted the folder on the T3 listener")
+	}
+	resp, err := http.DefaultClient.Do(openNavigation(t, opened[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Request.URL.String() != ViewURL(view.URL, f.doc) {
+		t.Fatal("the T3 exchange URL did not open the document and redirect away")
 	}
 }
 

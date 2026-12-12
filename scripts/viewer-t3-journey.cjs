@@ -35,8 +35,9 @@ const os = require("node:os");
 const http = require("node:http");
 const net = require("node:net");
 const zlib = require("node:zlib");
+const { pathToFileURL } = require("node:url");
 const { spawn } = require("node:child_process");
-const { freePort, isolatedEnv, listenLoopback } = require("./journey-home.cjs");
+const { captureBrowserOpen, freePort, isolatedEnv, listenLoopback, readOpenToken } = require("./journey-home.cjs");
 const pw = require(path.join(__dirname, "..", "editor", "node_modules", "playwright"));
 
 const PREFIX = "/api/plugin-panels/";
@@ -349,11 +350,18 @@ const png = Buffer.concat([
   // served-folder list is not the user's.
   const home = path.join(base, "home");
   fs.mkdirSync(home);
-  const env = isolatedEnv({ HOME: home, XDG_DATA_HOME: path.join(home, "data") });
+  const opener = captureBrowserOpen(path.join(base, "opener"));
+  const env = isolatedEnv({
+    HOME: home,
+    XDG_DATA_HOME: path.join(home, "data"),
+    ...opener.env,
+  });
+  const viewPort = await freePort();
+  const viewOrigin = "http://127.0.0.1:" + viewPort;
   const t3Port = await freePort();
   const server = spawn(
     process.env.VELLUM_BINARY || "./vellum",
-    ["serve-view", "--addr", "127.0.0.1:0", "--t3-addr", "127.0.0.1:" + t3Port],
+    ["serve-view", "--addr", "127.0.0.1:" + viewPort, "--t3-addr", "127.0.0.1:" + t3Port],
     { stdio: "inherit", env }
   );
   const exited = new Promise((resolve) => server.once("exit", resolve));
@@ -424,8 +432,7 @@ const png = Buffer.concat([
     });
     check((await fetch(root + "d/" + docToken)).status === 403, "an unauthenticated socket granted the folder");
     // A click from another machine is declined, which is T3's cue to ask
-    // for the card. (A click at this machine opens a browser here, so the
-    // journey does not send one; the Go tests cover it.)
+    // for the card.
     const click = await pluginRequest(pluginSocket, { type: "activate", requestId: "r0", scope: "link", linkId: "markdown", url: doc, client: { local: false } });
     check(click.ok === true && click.activate && click.activate.handled === false, "activate from elsewhere: " + JSON.stringify(click));
     check((await fetch(root + "d/" + docToken)).status === 403, "an activate request made the T3 listener serve the document");
@@ -437,6 +444,33 @@ const png = Buffer.concat([
       fs.writeFileSync(doc, markdown);
       const browser = await pw[name].launch({ headless: true, ...opts });
       try {
+        if (name === "chromium") {
+          const localDir = path.join(base, "local notes");
+          const localDoc = path.join(localDir, "local.md");
+          fs.mkdirSync(localDir);
+          fs.writeFileSync(localDoc, "# Local T3 activation\n");
+          const localURL = viewOrigin + pathToFileURL(localDoc).pathname;
+          check((await fetch(localURL)).status === 403, "local document was served before activation");
+          const local = await pluginRequest(pluginSocket, { type: "activate", requestId: "local", scope: "link", linkId: "markdown", url: localDoc, client: { local: true } });
+          check(local.ok && local.activate?.handled, "local T3 click did not call the platform opener");
+          const args = fs.readFileSync(opener.argsFile, "utf8").trim().split("\n");
+          const launch = new URL(args[0]);
+          const code = launch.searchParams.get("open");
+          check(args.length === 1 && /^[0-9a-f]{64}$/.test(code || ""), "local opener did not receive a single exchange URL");
+          check(!args[0].includes(await readOpenToken(home)) && !args[0].includes(endpoint.pathname.split("/").pop()),
+            "local T3 opener received a listener credential");
+          const localPage = await browser.newPage();
+          const response = await localPage.goto(launch.href);
+          check(response.status() === 200 && localPage.url() === localURL &&
+            await localPage.locator(".vellum-article h1").textContent() === "Local T3 activation",
+          "local T3 opener did not open the document and clear the code");
+          const freshPage = await browser.newPage();
+          await freshPage.goto(launch.href);
+          check(!(await freshPage.context().cookies(localURL)).some((cookie) => cookie.name === "vellum_open"),
+            "a second browser redeemed the spent T3 open code");
+          await freshPage.close();
+          await localPage.close();
+        }
         const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
         page.on("pageerror", (e) => failures.push(`${name}: page error ${e.message}`));
         const blocked = [];

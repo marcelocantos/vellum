@@ -22,7 +22,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
-const { freePort, isolatedEnv, listenLoopback, readOpenToken, withOpenToken } = require("./journey-home.cjs");
+const { freePort, isolatedEnv, listenLoopback, readOpenToken, withOpenCode } = require("./journey-home.cjs");
 const http = require("node:http");
 const pw = require(path.join(__dirname, "..", "editor", "node_modules", "playwright"));
 
@@ -244,7 +244,7 @@ function measurePage({ gutter }) {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
     for (let attempt = 0; ; attempt++) {
       try {
-        await page.goto(withOpenToken(`http://127.0.0.1:${port}${file}`, token));
+        await page.goto(await withOpenCode(`http://127.0.0.1:${port}${file}`, token));
         break;
       } catch (e) {
         if (attempt >= 50) throw e;

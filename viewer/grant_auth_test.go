@@ -4,13 +4,17 @@
 package viewer
 
 import (
+	"context"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // TestGrant_ForgedFetchMetadataDoesNotAddARoot is 🎯T118. Fetch metadata
@@ -47,12 +51,12 @@ func TestGrant_ForgedFetchMetadataDoesNotAddARoot(t *testing.T) {
 	}
 }
 
-// TestGrant_LaunchTokenAuthorizesAndLeavesTheBar is the open vellum view
-// makes. The secret is checked, the folder is granted, the response sets
+// TestGrant_OpenCodeAuthorizesAndLeavesTheBar is the open vellum view
+// makes. The code is redeemed, the folder is granted, the response sets
 // an HttpOnly SameSite=Strict cookie and redirects to the URL without the
 // secret. A later top-level navigation that sends the cookie grants another
 // folder. The same cookie on a page's own request does not.
-func TestGrant_LaunchTokenAuthorizesAndLeavesTheBar(t *testing.T) {
+func TestGrant_OpenCodeAuthorizesAndLeavesTheBar(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -78,13 +82,8 @@ func TestGrant_LaunchTokenAuthorizesAndLeavesTheBar(t *testing.T) {
 	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
-	req, err := http.NewRequest(http.MethodGet, ts.URL+pathURL(doc)+"?"+openQueryKey+"="+token, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set(secFetchSiteHeader, secFetchSiteNone)
-	req.Header.Set(secFetchModeHeader, secFetchModeNavigate)
-	req.Header.Set(secFetchDestHeader, secFetchDestDocument)
+	launch := prepareTestOpen(t, s, ts.URL, doc)
+	req := openNavigation(t, launch)
 	resp, err := noFollow.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +107,14 @@ func TestGrant_LaunchTokenAuthorizesAndLeavesTheBar(t *testing.T) {
 	if err := s.checkServed(doc); err != nil {
 		t.Fatal("authorized open did not grant the folder")
 	}
+	replay, err := noFollow.Do(openNavigation(t, launch))
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay.Body.Close()
+	if replay.StatusCode == http.StatusFound || len(replay.Cookies()) != 0 {
+		t.Fatal("a spent open code was redeemed again")
+	}
 	page, err := http.Get(ts.URL + pathURL(doc))
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +125,7 @@ func TestGrant_LaunchTokenAuthorizesAndLeavesTheBar(t *testing.T) {
 		t.Fatalf("page after the redirect: status %d, secret leaked: %v", page.StatusCode, strings.Contains(string(body), token))
 	}
 
-	// The secret without a top-level navigation does not grant.
+	// An unspent code requires a top-level navigation.
 	other, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +134,7 @@ func TestGrant_LaunchTokenAuthorizesAndLeavesTheBar(t *testing.T) {
 	if err := os.WriteFile(bare, []byte("# Bare\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	bareReq, err := http.NewRequest(http.MethodGet, ts.URL+pathURL(bare)+"?"+openQueryKey+"="+token, nil)
+	bareReq, err := http.NewRequest(http.MethodGet, prepareTestOpen(t, s, ts.URL, bare), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,9 +244,13 @@ func TestGrant_RebindingHostDoesNotAddARoot(t *testing.T) {
 	}
 	doc := filepath.Join(t.TempDir(), "rebind.md")
 	mustWrite(t, doc, "# Note\n")
-	req := openNavigation(t, ViewURL(ts.URL, doc)+"?"+openQueryKey+"="+token)
-	req.Host = "foreign.example"
-	requireGrantRefused(t, s, doc, req)
+	for _, req := range []*http.Request{
+		prepareOpenRequest(t, ts.URL, doc, token),
+		openNavigation(t, prepareTestOpen(t, s, ts.URL, doc)),
+	} {
+		req.Host = "foreign.example"
+		requireGrantRefused(t, s, doc, req)
+	}
 }
 
 func requireBrowserCredentialRefused(t *testing.T, s *Server, origin, token string) {
@@ -247,6 +258,9 @@ func requireBrowserCredentialRefused(t *testing.T, s *Server, origin, token stri
 	doc := filepath.Join(t.TempDir(), "note.md")
 	mustWrite(t, doc, "# Note\n")
 	base := ViewURL(origin, doc)
+	t.Run("code issuance", func(t *testing.T) {
+		requireGrantRefused(t, s, doc, prepareOpenRequest(t, origin, doc, token))
+	})
 	t.Run("launch URL", func(t *testing.T) {
 		requireGrantRefused(t, s, doc, openNavigation(t, base+"?"+openQueryKey+"="+token))
 	})
@@ -255,6 +269,54 @@ func requireBrowserCredentialRefused(t *testing.T, s *Server, origin, token stri
 		req.AddCookie(&http.Cookie{Name: openCookieName, Value: token})
 		requireGrantRefused(t, s, doc, req)
 	})
+}
+
+func TestGrant_OpenCodeRequiresBearerAndExpiresForItsDocument(t *testing.T) {
+	now := time.Now()
+	var expired atomic.Bool
+	s := &Server{Now: func() time.Time {
+		if expired.Load() {
+			return now.Add(openCodeLifetime)
+		}
+		return now
+	}}
+	ts := startTestServer(t, s)
+	doc := filepath.Join(t.TempDir(), "note.md")
+	other := filepath.Join(t.TempDir(), "other.md")
+	mustWrite(t, doc, "# Note\n")
+	mustWrite(t, other, "# Other\n")
+	requireGrantRefused(t, s, doc, prepareOpenRequest(t, ts.URL, doc, ""))
+	launch := prepareTestOpen(t, s, ts.URL, doc)
+	_, query, _ := strings.Cut(launch, "?")
+	requireGrantRefused(t, s, other, openNavigation(t, ViewURL(ts.URL, other)+"?"+query))
+	expired.Store(true)
+	requireGrantRefused(t, s, doc, openNavigation(t, launch))
+}
+
+func prepareOpenRequest(t *testing.T, origin, doc, token string) *http.Request {
+	t.Helper()
+	q := url.Values{"path": {doc}}.Encode()
+	req, err := http.NewRequest(http.MethodPost, origin+openPreparePath+"?"+q, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return req
+}
+
+func prepareTestOpen(t *testing.T, s *Server, origin, doc string) string {
+	t.Helper()
+	token, err := s.ensureOpenToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := requestOpenCode(context.Background(), origin, filepath.Clean(doc), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ViewURL(origin, doc) + "?" + openQueryKey + "=" + code
 }
 
 func openNavigation(t *testing.T, u string) *http.Request {

@@ -132,10 +132,14 @@ type Server struct {
 	grantsLoaded bool
 	granted      []servedRoot
 
-	// openMu guards the independent credentials for the two listeners.
-	openMu      sync.Mutex
-	openToken   string
-	t3OpenToken string
+	// openMu guards the listener credentials, their file identities and
+	// outstanding browser open codes.
+	openMu             sync.Mutex
+	openToken          string
+	t3OpenToken        string
+	openTokenFileInfo  os.FileInfo
+	t3ManifestFileInfo os.FileInfo
+	openCodes          map[string]browserOpenCode
 }
 
 // Origin returns the http://host:port origin for Addr (no trailing slash).
@@ -218,6 +222,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle(MCPPath+"/", s.MCP)
 	}
 	mux.HandleFunc(ChromePDFPath, s.handlePDF)
+	mux.HandleFunc(openPreparePath, s.handlePrepareOpen)
 	mux.HandleFunc(ChromeClipboardPath, s.handleClipboard)
 	mux.HandleFunc(ChromeRevealPath, s.handleReveal)
 	mux.HandleFunc(ChromeWatchPath, s.handleWatch)
@@ -236,6 +241,7 @@ func (s *Server) Handler() http.Handler {
 	stateChanging := map[string]bool{
 		MCPPath:              true,
 		MCPPath + "/":        true,
+		openPreparePath:      true,
 		ChromeClipboardPath:  true,
 		ChromeRevealPath:     true,
 		ChromeTaskTogglePath: true,
@@ -461,21 +467,19 @@ func (s *Server) handlePath(w http.ResponseWriter, r *http.Request) {
 	}
 	ext := strings.ToLower(filepath.Ext(fsPath))
 	if ext == ".md" || ext == ".markdown" {
-		// A top-level navigation that carries the launch secret serves
-		// its folder. The secret arrives in the query on the URL vellum
-		// view opened; the redirect drops it from the bar and leaves it
-		// in a Strict cookie for a later typed URL in that browser. A grant that
-		// fails (no such folder) leaves the check below to refuse the path.
+		// A top-level navigation exchanges its document-bound code for
+		// a grant and a Strict cookie for later typed URLs. The redirect
+		// removes the spent code from the address bar.
 		if r.Method == http.MethodGet && openedByUser(r) {
-			if q := r.URL.Query().Get(openQueryKey); q != "" && s.openTokenMatches(q) {
-				_ = s.grant(fsPath)
+			code := r.URL.Query().Get(openQueryKey)
+			if code != "" && s.redeemOpenCode(fsPath, code) && s.grant(fsPath) == nil {
 				s.setOpenCookie(w)
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Referrer-Policy", "no-referrer")
 				http.Redirect(w, r, stripOpenQuery(r.URL), http.StatusFound)
 				return
 			}
-			if r.URL.Query().Get(openQueryKey) == "" && s.openTokenMatches(openCookieValue(r)) {
+			if code == "" && s.openTokenMatches(openCookieValue(r)) {
 				_ = s.grant(fsPath)
 			}
 		}
