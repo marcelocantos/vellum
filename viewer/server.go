@@ -131,6 +131,10 @@ type Server struct {
 	rootsMu      sync.Mutex
 	grantsLoaded bool
 	granted      []servedRoot
+
+	// openMu guards openToken, minted once per process (open_auth.go).
+	openMu    sync.Mutex
+	openToken string
 }
 
 // Origin returns the http://host:port origin for Addr (no trailing slash).
@@ -328,6 +332,11 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	if err := requireLoopbackAddr(addr); err != nil {
 		return err
 	}
+	// Before the listener accepts, so vellum view can read the secret as
+	// soon as the health probe answers.
+	if _, err := s.ensureOpenToken(); err != nil {
+		return fmt.Errorf("view server open token: %w", err)
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("view server listen %s: %w", addr, err)
@@ -450,11 +459,21 @@ func (s *Server) handlePath(w http.ResponseWriter, r *http.Request) {
 	}
 	ext := strings.ToLower(filepath.Ext(fsPath))
 	if ext == ".md" || ext == ".markdown" {
-		// A browser's own top-level navigation serves its folder. A
-		// grant that fails (no such folder) leaves the check below to
-		// refuse the path.
+		// A top-level navigation that carries the launch secret serves
+		// its folder. The secret arrives in the query on the URL vellum
+		// view opened; the redirect drops it from the bar and leaves it
+		// in a Strict cookie for a later typed URL in that browser. A grant that
+		// fails (no such folder) leaves the check below to refuse the path.
 		if r.Method == http.MethodGet && openedByUser(r) {
-			_ = s.grant(fsPath)
+			if q := r.URL.Query().Get(openQueryKey); q != "" && s.openTokenMatches(q) {
+				_ = s.grant(fsPath)
+				s.setOpenCookie(w)
+				http.Redirect(w, r, stripOpenQuery(r.URL), http.StatusFound)
+				return
+			}
+			if r.URL.Query().Get(openQueryKey) == "" && s.openTokenMatches(openCookieValue(r)) {
+				_ = s.grant(fsPath)
+			}
 		}
 		s.serveMarkdown(w, r, fsPath, false)
 		return

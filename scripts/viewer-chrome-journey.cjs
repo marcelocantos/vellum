@@ -13,7 +13,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
-const { freePort, isolatedEnv } = require("./journey-home.cjs");
+const { freePort, isolatedEnv, readOpenToken, withOpenToken } = require("./journey-home.cjs");
 const pw = require(path.join(__dirname, "..", "editor", "node_modules", "playwright"));
 
 const title = "Chrome journey";
@@ -70,16 +70,19 @@ function check(ok, message) {
   fs.writeFileSync(plain, "Just a paragraph.\n\nAnd another.\n");
   const port = await freePort();
   const origin = "http://127.0.0.1:" + port;
-  const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port], { stdio: "inherit", env: isolatedEnv({ HOME: path.join(dir, "home") }) });
+  const home = path.join(dir, "home");
+  const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port], { stdio: "inherit", env: isolatedEnv({ HOME: home }) });
+  const token = await readOpenToken(home);
   try {
-    for (const [name, opts] of [["chromium", { channel: "chrome" }], ["firefox", {}]]) {
+    for (const [name, opts] of [["chromium", { channel: "chrome" }], ["firefox", {}], ["webkit", {}]]) {
       const browser = await pw[name].launch({ headless: true, ...opts });
       try {
         const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
         page.on("pageerror", (e) => failures.push(`${name}: page error ${e.message}`));
         for (let attempt = 0; ; attempt++) {
           try {
-            await page.goto(origin + doc);
+            await page.goto(withOpenToken(origin + doc, token));
+            check(!page.url().includes("open="), `${name}: the secret stayed in the address bar`);
             break;
           } catch (e) {
             if (attempt >= 50) throw e;
@@ -237,12 +240,33 @@ function check(ok, message) {
 
         // A document without headings has no panel and no toggle.
         await page.setViewportSize({ width: 1440, height: 900 });
-        await page.goto(origin + plain);
+        await page.goto(withOpenToken(origin + plain, token));
         await page.waitForSelector(".vellum-article p");
         await page.waitForTimeout(300);
         check(!(await page.locator("#vellum-toc").isVisible()), `${name}: a document without headings shows the panel`);
         check(!(await page.locator('[data-vellum="toc-toggle"]').isVisible()), `${name}: a document without headings shows the toggle`);
         check(!(await page.locator(".vellum-doc").evaluate((e) => e.classList.contains("is-titled"))), `${name}: a document without a title shows one`);
+
+        // Typing another document's URL in this tab sends the cookie from
+        // the open above and grants that folder. A browser that never
+        // received the cookie does not. A new tab's first request does not
+        // carry the cookie; the address bar of the opened tab does.
+        const freshDir = fs.mkdtempSync(path.join(os.tmpdir(), "vellum-chrome-fresh-"));
+        const freshDoc = path.join(freshDir, "fresh.md");
+        fs.writeFileSync(freshDoc, "# Fresh folder\n\nOpened from the address bar.\n");
+        const typedResp = await page.goto(origin + freshDoc);
+        check(typedResp && typedResp.status() === 200, `${name}: a typed URL did not open a fresh folder: ${typedResp && typedResp.status()}`);
+        check(!page.url().includes("open="), `${name}: a typed URL carried the secret`);
+        const refusedDir = fs.mkdtempSync(path.join(os.tmpdir(), "vellum-chrome-refused-"));
+        const refusedDoc = path.join(refusedDir, "refused.md");
+        fs.writeFileSync(refusedDoc, "# Refused\n\nNo cookie.\n");
+        const stranger = await browser.newContext();
+        const strangerPage = await stranger.newPage();
+        const refused = await strangerPage.goto(origin + refusedDoc);
+        check(refused && refused.status() === 403, `${name}: a browser without the cookie opened a folder: ${refused && refused.status()}`);
+        await stranger.close();
+        fs.rmSync(freshDir, { recursive: true, force: true });
+        fs.rmSync(refusedDir, { recursive: true, force: true });
       } finally {
         await browser.close();
       }
@@ -255,7 +279,7 @@ function check(ok, message) {
     failures.forEach((f) => console.error("FAIL: " + f));
     process.exitCode = 1;
   } else {
-    console.log("PASS: chrome and firefox: bar, contents panel, themes, dark diagrams, homepage, narrow window");
+    console.log("PASS: chrome, firefox and webkit: bar, contents panel, themes, dark diagrams, homepage, narrow window, fresh folder from the launch secret and not without it");
   }
 })().catch((e) => {
   console.error(e);

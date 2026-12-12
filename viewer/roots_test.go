@@ -125,7 +125,7 @@ func TestServed_EveryRouteRefusesPathsOutsideItsRoots(t *testing.T) {
 	}
 	ts := startTestServer(t, s)
 	// The user opens docs/note.md: docs/ is served from now on.
-	if code := userOpen(t, ts.URL, f.note); code != http.StatusOK {
+	if code := userOpen(t, s, ts.URL, f.note); code != http.StatusOK {
 		t.Fatalf("opening the note: %d", code)
 	}
 
@@ -202,7 +202,7 @@ func TestServed_ViewedDocumentCannotReadOutsideItsDirectory(t *testing.T) {
 	f := newRootsFixture(t)
 	s := &Server{CacheDir: filepath.Join(t.TempDir(), "cache")}
 	ts := startTestServer(t, s)
-	if code := userOpen(t, ts.URL, f.note); code != http.StatusOK {
+	if code := userOpen(t, s, ts.URL, f.note); code != http.StatusOK {
 		t.Fatalf("note: %d", code)
 	}
 	if code, body := pageRequest(t, http.MethodGet, ts.URL+pathURL(f.secret)); code == http.StatusOK || strings.Contains(body, secretBytes) {
@@ -243,14 +243,14 @@ func TestServed_GrantsComeOnlyFromTheUser(t *testing.T) {
 		t.Fatalf("cross-site navigation to an unserved document: %d, want 403", resp.StatusCode)
 	}
 	// The user opening docs/alias.md serves docs/, not the target's folder.
-	if code := userOpen(t, ts.URL, filepath.Join(f.docs, "alias.md")); code != http.StatusForbidden {
+	if code := userOpen(t, s, ts.URL, filepath.Join(f.docs, "alias.md")); code != http.StatusForbidden {
 		t.Fatalf("user open of a symlink pointing out of its folder: %d, want 403", code)
 	}
 	if code, _ := pageRequest(t, http.MethodGet, ts.URL+pathURL(f.secret)); code != http.StatusForbidden {
 		t.Fatalf("after opening the alias, root/ is served: %d", code)
 	}
 	// The user can still open any document directly.
-	if code := userOpen(t, ts.URL, f.secretMD); code != http.StatusOK {
+	if code := userOpen(t, s, ts.URL, f.secretMD); code != http.StatusOK {
 		t.Fatalf("user open of root/secret.md: %d", code)
 	}
 }
@@ -283,8 +283,9 @@ func TestServed_FilesystemRootServesEverything(t *testing.T) {
 func TestServed_GrantSurvivesRestart(t *testing.T) {
 	f := newRootsFixture(t)
 	cache := filepath.Join(t.TempDir(), "cache")
-	ts := startTestServer(t, &Server{CacheDir: cache})
-	if code := userOpen(t, ts.URL, f.note); code != http.StatusOK {
+	s := &Server{CacheDir: cache}
+	ts := startTestServer(t, s)
+	if code := userOpen(t, s, ts.URL, f.note); code != http.StatusOK {
 		t.Fatalf("open: %d", code)
 	}
 	ts2 := startTestServer(t, &Server{CacheDir: cache})
@@ -377,7 +378,7 @@ func TestServed_HomeDocumentAndGitWorkTree(t *testing.T) {
 	cache := filepath.Join(home, "cache")
 	s := &Server{CacheDir: cache}
 	ts := startTestServer(t, s)
-	if code := userOpen(t, ts.URL, homeDoc); code != http.StatusOK {
+	if code := userOpen(t, s, ts.URL, homeDoc); code != http.StatusOK {
 		t.Fatalf("open home doc: %d", code)
 	}
 	if code, _ := pageRequest(t, http.MethodGet, ts.URL+pathURL(homeDoc)); code != http.StatusOK {
@@ -386,7 +387,7 @@ func TestServed_HomeDocumentAndGitWorkTree(t *testing.T) {
 	if code, _ := pageRequest(t, http.MethodGet, ts.URL+pathURL(filepath.Join(home, "private.md"))); code != http.StatusForbidden {
 		t.Fatalf("a home document opened another home file: %d", code)
 	}
-	if code := userOpen(t, ts.URL, filepath.Join(repo, "docs", "a.md")); code != http.StatusOK {
+	if code := userOpen(t, s, ts.URL, filepath.Join(repo, "docs", "a.md")); code != http.StatusOK {
 		t.Fatalf("open repo doc: %d", code)
 	}
 	if code, _ := pageRequest(t, http.MethodGet, ts.URL+pathURL(filepath.Join(repo, "README.md"))); code != http.StatusOK {

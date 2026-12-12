@@ -451,19 +451,41 @@ targets:
     achieved: 2026-12-10
   T118:
     name: Only authorized opens can grant a served folder on either Vellum listener
-    status: identified
+    status: achieved
     value: 0.0
     cost: 0.0
+    attestation: |-
+      Per-launch 32-byte token, mode 0600 in the view cache. `vellum view` puts it on the URL; the viewer constant-time compares it, grants, sets an HttpOnly SameSite=Strict cookie, and redirects the token off the address bar. A later typed URL in that tab sends the cookie; a link does not grant. The T3 discovery URL carries the same token, and a WebSocket opened without it cannot grant.
+
+      Failing first: `TestGrant_ForgedFetchMetadataDoesNotAddARoot` got 200 and `TestT3_UnauthenticatedSocketDoesNotGrant` got `ok: true` before the check. With `openTokenMatches` forced true, both failed the same way; restored, both refuse. `TestConvert_CannotOpenAFolder` stays green.
+
+      Journeys: cv 2519 Chrome, Firefox and WebKit open a fresh folder with the secret and a typed URL in that tab, and a browser without the cookie is 403 (user roots unchanged). cv 2520 simulated T3 gateway: unauthenticated socket does not grant; the advertised socket does; Chrome and Firefox open the card (user roots unchanged).
+
+      cv 2521 `cv gate`: gate green, macOS skipped=0, windows-gate green (skipped=1, on the allowed list).
+
+      🎯T67 is not achieved: its clause that waits on the owner's grant-rule decision in 🎯T66 is not met.
     acceptance:
     - Requests without a trusted open authorization leave the served-root list unchanged, including direct HTTP with caller-chosen fetch metadata and requests to the T3 socket from an unauthenticated client.
     - A journey with fresh folders verifies `vellum view` across supported browsers and the T3 embedded click through its gateway. Any browser confirmation needed for direct URL opens is verified on the same path.
     - Existing converter regression cases still observe all four fetches and the viewer refuses each outside folder.
-    context: The Fetch Metadata check blocks the document fetches exercised by the CLI/MCP regression. Those headers are conventions for browsers and remain caller-controlled on raw HTTP. The T3 loopback socket also grants based on link requests without authenticating the local peer. T3's embedded page does not send fetch metadata and relies on the socket's grant. A path-bound, short-lived open capability and an authenticated T3 grant channel are candidates. The design must account for typed URLs and bookmarks, the macOS file handler, Windows view launches, and any forwarded listener.
+    context: |-
+      The Fetch Metadata check blocks the document fetches exercised by the CLI/MCP regression. Those headers are conventions for browsers and remain caller-controlled on raw HTTP. The T3 loopback socket also grants based on link requests without authenticating the local peer. T3's embedded page does not send fetch metadata and relies on the socket's grant. A path-bound, short-lived open capability and an authenticated T3 grant channel are candidates. The design must account for typed URLs and bookmarks, the macOS file handler, Windows view launches, and any forwarded listener.
+
+      Achieved 2026-12-13: Per-launch 32-byte token, mode 0600 in the view cache. `vellum view` puts it on the URL; the viewer constant-time compares it, grants, sets an HttpOnly SameSite=Strict cookie, and redirects the token off the address bar. A later typed URL in that tab sends the cookie; a link does not grant. The T3 discovery URL carries the same token, and a WebSocket opened without it cannot grant.
+
+      Failing first: `TestGrant_ForgedFetchMetadataDoesNotAddARoot` got 200 and `TestT3_UnauthenticatedSocketDoesNotGrant` got `ok: true` before the check. With `openTokenMatches` forced true, both failed the same way; restored, both refuse. `TestConvert_CannotOpenAFolder` stays green.
+
+      Journeys: cv 2519 Chrome, Firefox and WebKit open a fresh folder with the secret and a typed URL in that tab, and a browser without the cookie is 403 (user roots unchanged). cv 2520 simulated T3 gateway: unauthenticated socket does not grant; the advertised socket does; Chrome and Firefox open the card (user roots unchanged).
+
+      cv 2521 `cv gate`: gate green, macOS skipped=0, windows-gate green (skipped=1, on the allowed list).
+
+      🎯T67 is not achieved: its clause that waits on the owner's grant-rule decision in 🎯T66 is not met.
     tags:
     - security
     - viewer
     origin: Independent review of 🎯T67, 2026-12-13
     discovered: 2026-12-13
+    achieved: 2026-12-13
   T119:
     name: Both overlapping PDF cache misses return a complete PDF on Windows
     status: identified

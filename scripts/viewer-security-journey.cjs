@@ -19,7 +19,7 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { freePort, isolatedEnv, listenLoopback } = require("./journey-home.cjs");
+const { freePort, isolatedEnv, listenLoopback, readOpenToken, withOpenToken } = require("./journey-home.cjs");
 
 async function waitFor(fn, what, ms) {
   const deadline = Date.now() + (ms || 10000);
@@ -204,6 +204,7 @@ const PNG = Buffer.from(
         return false;
       }
     }, "server health");
+    const token = await readOpenToken(home);
 
     const context = await browser.newContext({ viewport: { width: 1200, height: 900 } });
     const page = await context.newPage();
@@ -221,7 +222,7 @@ const PNG = Buffer.from(
     });
 
     // 1. A document full of payloads: nothing runs, the viewer still does.
-    await page.goto(origin + payloads);
+    await page.goto(withOpenToken(origin + payloads, token));
     await page.waitForSelector(".vellum-article h1");
     await page.waitForFunction(() => document.querySelectorAll("#vellum-toc-nav a").length > 0);
     // Give image errors, toggles and refreshes time to fire, then provoke
@@ -323,7 +324,7 @@ const PNG = Buffer.from(
     const [outResp] = await Promise.all([page.waitForNavigation(), page.click('a[href$="outside.md"]')]);
     check(outResp && outResp.status() === 403, "a link out of the served folder was served: " + (outResp && outResp.status()));
     check(!(await page.content()).includes("SECRET-OUTSIDE"), "outside document content shown after a link");
-    const direct = await page.goto(origin + path.join(root, "outside.md"));
+    const direct = await page.goto(withOpenToken(origin + path.join(root, "outside.md"), token));
     check(direct.status() === 200, "opening the outside document directly: " + direct.status());
 
     // 5. A linked HTML page opens sandboxed: no script, opaque origin.

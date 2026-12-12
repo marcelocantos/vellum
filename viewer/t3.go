@@ -36,7 +36,8 @@ import (
 //   - It forwards no fetch metadata. A request without the browser's
 //     navigation headers does not grant a folder. T3 still has a
 //     listener of its own, where no HTTP request grants anything: only
-//     T3's own link request does, over the plugin socket (see roots.go).
+//     a link request on the plugin socket opened at the advertised URL
+//     does. That URL carries the per-launch secret (see open_auth.go).
 //   - Its capability covers the plugin's whole origin, so the T3 listener
 //     has only the routes an embedded page needs. No /mcp, no clipboard,
 //     no reveal, no PDF, no homepage, no raw file but a raster image.
@@ -242,6 +243,12 @@ func (s *Server) handleT3Plugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		// The discovery file names this URL with the launch secret. A dial
+		// of /t3 without it is not the T3 client this process advertised to.
+		if !s.openTokenMatches(r.URL.Query().Get(openQueryKey)) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		s.serveT3Socket(w, r)
 		return
 	}
@@ -378,7 +385,7 @@ func (s *Server) t3Activate(ctx context.Context, frame *t3Frame) t3Result {
 		open = openPath
 	}
 	opened := make(chan error, 1)
-	go func() { opened <- open(ViewURL(s.Origin(), abs)) }()
+	go func() { opened <- open(s.authorizedViewURL(abs)) }()
 	select {
 	case err := <-opened:
 		res.Activate.Handled = err == nil
@@ -391,9 +398,10 @@ func (s *Server) t3Activate(ctx context.Context, frame *t3Frame) t3Result {
 }
 
 // t3LinkCard answers a link's surface request with the document's page.
-// This is the one place the T3 listener grants a folder: the request is
-// T3 relaying the user's own click on a link, the same act as opening the
-// document with vellum view.
+// This is the one place the T3 listener grants a folder. The socket was
+// opened at the advertised URL, so the caller holds the launch secret;
+// the request is T3 relaying the user's own click on a link, the same
+// act as opening the document with vellum view.
 func (s *Server) t3LinkCard(frame *t3Frame) t3Result {
 	res := t3Result{Type: "result", RequestID: frame.RequestID}
 	abs, refusal := t3LinkPath(frame)
@@ -592,7 +600,10 @@ func t3PluginDir() (string, error) {
 // returns a function that removes it, if it still holds what was written.
 // Each running viewer has its own file, named with its port, so a dev and
 // a release viewer never share one.
-func t3Advertise(ln net.Addr) (remove func(), err error) {
+func t3Advertise(ln net.Addr, openToken string) (remove func(), err error) {
+	if openToken == "" {
+		return nil, errors.New("open token is missing")
+	}
 	ta, ok := ln.(*net.TCPAddr)
 	if !ok {
 		return nil, errors.New("not a TCP listener")
@@ -612,7 +623,7 @@ func t3Advertise(ln net.Addr) (remove func(), err error) {
 		Name:     T3PluginName,
 		Connection: t3Connection{
 			Kind:    "server",
-			BaseURL: "http://" + net.JoinHostPort("127.0.0.1", port) + T3PluginPath,
+			BaseURL: "http://" + net.JoinHostPort("127.0.0.1", port) + T3PluginPath + "?" + openQueryKey + "=" + url.QueryEscape(openToken),
 		},
 	}, "", "  ")
 	if err != nil {
@@ -652,12 +663,17 @@ func (s *Server) serveT3(ctx context.Context) {
 		report("T3 Code plugin off: " + err.Error())
 		return
 	}
+	token, err := s.ensureOpenToken()
+	if err != nil {
+		report("T3 Code plugin off: " + err.Error())
+		return
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		report("T3 Code plugin off: " + err.Error())
 		return
 	}
-	remove, err := t3Advertise(ln.Addr())
+	remove, err := t3Advertise(ln.Addr(), token)
 	if err != nil {
 		report("T3 Code plugin not advertised: " + err.Error())
 		remove = func() {}

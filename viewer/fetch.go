@@ -22,8 +22,8 @@ import (
 // fetch metadata a browser sends for the page's own <img>. A viewer that
 // receives one (this one, reached by any name or through a tunnel, or
 // by a redirect) refuses it as a page's subresource. A request without
-// the browser's navigation metadata does not grant a folder either
-// (see openedByUser).
+// the browser's navigation metadata does not grant a folder either,
+// and neither does that metadata on its own (see open_auth.go).
 const (
 	// remoteImageTimeout bounds one image, as WeasyPrint's default did
 	// when the engine fetched them.

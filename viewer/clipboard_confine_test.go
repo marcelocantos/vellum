@@ -27,7 +27,7 @@ import (
 //
 // The document names an outside image by absolute path and the viewer's
 // own origin twice: once for a Markdown path in an outside folder (which
-// a request without fetch metadata would grant), once for the image
+// a request without the launch secret does not grant), once for the image
 // wanted from it.
 func TestClipboard_ConverterCannotReadOutsideOrOpenAFolder(t *testing.T) {
 	testdeps.Need(t, pandoc.Binary)

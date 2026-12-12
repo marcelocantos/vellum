@@ -126,7 +126,10 @@ func viewHTML(absInput string, opts *ViewOptions) (string, error) {
 	} else if err := ProbeViewServer(origin); err != nil {
 		return "", fmt.Errorf("view server not reachable at %s: %w", origin, err)
 	}
-	u := ViewURL(origin, absInput)
+	u, err := viewOpenURL(origin, absInput, opts.CacheDir)
+	if err != nil {
+		return "", err
+	}
 	openFn := opts.Open
 	if openFn == nil {
 		openFn = openPath
@@ -222,6 +225,11 @@ func pruneCache(dir, keepPath string, maxBytes int64, maxAge time.Duration, now 
 	// Pass 1: drop abandoned write temps and age-expired entries.
 	var kept []cacheEntry
 	for _, e := range entries {
+		// The launch secret is not a rendered page. Age and size pruning
+		// must not delete it out from under vellum view.
+		if filepath.Base(e.path) == openTokenFile {
+			continue
+		}
 		if e.path == keepPath || filepath.Base(e.path) == keepBase {
 			kept = append(kept, e)
 			continue

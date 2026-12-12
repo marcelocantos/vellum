@@ -210,9 +210,9 @@ async function startGateway(t3Port, legacy) {
 }
 
 // One request over the plugin socket, as T3's server sends it.
-function pluginRequest(t3Port, frame) {
+function pluginRequest(socketURL, frame) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket("ws://127.0.0.1:" + t3Port + "/t3");
+    const ws = new WebSocket(socketURL);
     const timer = setTimeout(() => reject(new Error("no answer from the plugin socket")), 10000);
     ws.onopen = () => ws.send(JSON.stringify(frame));
     ws.onmessage = (ev) => {
@@ -318,10 +318,14 @@ const png = Buffer.concat([
       }
     }
     check(fs.existsSync(manifest), "no discovery file while the viewer runs");
+    let pluginSocket;
     if (fs.existsSync(manifest)) {
       const m = JSON.parse(fs.readFileSync(manifest, "utf8"));
-      check(m.connection.baseUrl === upstream + "/t3", "discovery file names " + m.connection.baseUrl);
+      const open = new URL(m.connection.baseUrl).searchParams.get("open");
+      check(m.connection.baseUrl.startsWith(upstream + "/t3?open=") && /^[0-9a-f]{64}$/.test(open || ""), "discovery file must name the authenticated plugin endpoint");
+      pluginSocket = m.connection.baseUrl.replace(/^http/, "ws");
     }
+    if (!pluginSocket) throw new Error("no advertised plugin socket");
     gw = await startGateway(t3Port, false);
     legacyGw = await startGateway(t3Port, true);
     const gateway = "http://127.0.0.1:" + gw.address().port;
@@ -332,13 +336,43 @@ const png = Buffer.concat([
     // Nothing is served before T3 relays the user's link.
     const docToken = Buffer.from(doc).toString("base64url");
     check((await fetch(root + "d/" + docToken)).status === 403, "the document is served before any link request");
+    // A dial of /t3 without the secret is not the client the viewer advertised.
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (!done) {
+          done = true;
+          resolve();
+        }
+      };
+      const ws = new WebSocket("ws://127.0.0.1:" + t3Port + "/t3");
+      const timer = setTimeout(() => {
+        try { ws.close(); } catch (e) {}
+        finish();
+      }, 1500);
+      ws.onopen = () => ws.send(JSON.stringify({ type: "surface", requestId: "x", scope: "link", linkId: "markdown", url: doc }));
+      ws.onmessage = () => {
+        clearTimeout(timer);
+        try { ws.close(); } catch (e) {}
+        finish();
+      };
+      ws.onerror = () => {
+        clearTimeout(timer);
+        finish();
+      };
+      ws.onclose = () => {
+        clearTimeout(timer);
+        finish();
+      };
+    });
+    check((await fetch(root + "d/" + docToken)).status === 403, "an unauthenticated socket granted the folder");
     // A click from another machine is declined, which is T3's cue to ask
     // for the card. (A click at this machine opens a browser here, so the
     // journey does not send one; the Go tests cover it.)
-    const click = await pluginRequest(t3Port, { type: "activate", requestId: "r0", scope: "link", linkId: "markdown", url: doc, client: { local: false } });
+    const click = await pluginRequest(pluginSocket, { type: "activate", requestId: "r0", scope: "link", linkId: "markdown", url: doc, client: { local: false } });
     check(click.ok === true && click.activate && click.activate.handled === false, "activate from elsewhere: " + JSON.stringify(click));
     check((await fetch(root + "d/" + docToken)).status === 403, "an activate request made the T3 listener serve the document");
-    const answer = await pluginRequest(t3Port, { type: "surface", requestId: "r1", scope: "link", linkId: "markdown", url: doc });
+    const answer = await pluginRequest(pluginSocket, { type: "surface", requestId: "r1", scope: "link", linkId: "markdown", url: doc });
     check(answer.ok === true && answer.web && pluginRelativePath(answer.web.path), "link request: " + JSON.stringify(answer));
     const cardPath = answer.web.path;
 

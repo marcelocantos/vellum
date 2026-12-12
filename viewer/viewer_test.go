@@ -18,11 +18,15 @@ import (
 	"github.com/marcelocantos/vellum/embed"
 )
 
-// userOpen is a browser's own top-level navigation to path: the request
-// `vellum view` causes by opening the document's URL.
-func userOpen(t *testing.T, ts string, path string) int {
+// userOpen is the navigation `vellum view` causes: the per-launch secret
+// on the URL, and the fetch metadata a browser sends for a top-level open.
+func userOpen(t *testing.T, s *Server, ts string, path string) int {
 	t.Helper()
-	req, _ := http.NewRequest(http.MethodGet, ts+pathURL(path), nil)
+	token, err := s.ensureOpenToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, ts+pathURL(path)+"?"+openQueryKey+"="+token, nil)
 	req.Header.Set(secFetchSiteHeader, secFetchSiteNone)
 	req.Header.Set(secFetchModeHeader, secFetchModeNavigate)
 	req.Header.Set(secFetchDestHeader, secFetchDestDocument)
@@ -40,6 +44,9 @@ func startTestServer(t *testing.T, s *Server) *httptest.Server {
 	// the test its own; the guard in cacheRoot refuses the user's.
 	if s.CacheDir == "" {
 		s.CacheDir = t.TempDir()
+	}
+	if _, err := s.ensureOpenToken(); err != nil {
+		t.Fatalf("open token: %v", err)
 	}
 	// The HTTP server recovers a panic in a handler. A guard panic has
 	// to fail this test itself; any other panic still reaches the server.
@@ -470,6 +477,7 @@ func TestView_OpensServerURLNotFile(t *testing.T) {
 	u, err := View(context.Background(), md, &ViewOptions{
 		Format:           FormatHTML,
 		ViewBaseURL:      ts.URL,
+		CacheDir:         s.CacheDir,
 		SkipEnsureServer: true,
 		Open: func(p string) error {
 			opened = append(opened, p)
@@ -479,7 +487,11 @@ func TestView_OpensServerURLNotFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := ViewURL(ts.URL, md)
+	token, err := s.ensureOpenToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ViewURL(ts.URL, md) + "?" + openQueryKey + "=" + token
 	if u != want {
 		t.Errorf("View returned %q, want %q", u, want)
 	}
@@ -578,8 +590,13 @@ func TestPruneCache_AgeExpiry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	tokenFile := filepath.Join(dir, openTokenFile)
+	if err := os.WriteFile(tokenFile, []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Date(2026, 7, 28, 12, 0, 0, 0, time.UTC)
 	_ = os.Chtimes(old, now.Add(-8*24*time.Hour), now.Add(-8*24*time.Hour))
+	_ = os.Chtimes(tokenFile, now.Add(-8*24*time.Hour), now.Add(-8*24*time.Hour))
 	_ = os.Chtimes(fresh, now, now)
 	_ = os.Chtimes(keep, now, now)
 
@@ -594,6 +611,9 @@ func TestPruneCache_AgeExpiry(t *testing.T) {
 	}
 	if _, err := os.Stat(keep); err != nil {
 		t.Errorf("keep entry should remain: %v", err)
+	}
+	if _, err := os.Stat(tokenFile); err != nil {
+		t.Errorf("open token should survive age pruning: %v", err)
 	}
 }
 

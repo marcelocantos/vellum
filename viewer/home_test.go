@@ -47,10 +47,10 @@ func TestHome_ListsTreeAndRecent(t *testing.T) {
 		t.Fatalf("homepage listed a file before any view:\n%s", body)
 	}
 
-	if code := userOpen(t, ts.URL, alpha); code != http.StatusOK {
+	if code := userOpen(t, s, ts.URL, alpha); code != http.StatusOK {
 		t.Fatalf("open alpha: %d", code)
 	}
-	if code := userOpen(t, ts.URL, beta); code != http.StatusOK {
+	if code := userOpen(t, s, ts.URL, beta); code != http.StatusOK {
 		t.Fatalf("open beta: %d", code)
 	}
 	body := getBody(t, ts.URL+"/")
@@ -68,7 +68,7 @@ func TestHome_ListsTreeAndRecent(t *testing.T) {
 		t.Fatalf("homepage listed a non-markdown or hidden file:\n%s", body)
 	}
 
-	if code := userOpen(t, ts.URL, alpha); code != http.StatusOK {
+	if code := userOpen(t, s, ts.URL, alpha); code != http.StatusOK {
 		t.Fatalf("open alpha again: %d", code)
 	}
 	ts2 := startTestServer(t, &Server{CacheDir: cache})
@@ -172,11 +172,12 @@ func TestHome_DropsDeletedDocumentsAndEmptyFolders(t *testing.T) {
 	if err := os.WriteFile(goneDoc, []byte("# Leaves soon\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ts := startTestServer(t, &Server{CacheDir: filepath.Join(dir, "cache")})
-	if code := userOpen(t, ts.URL, keptDoc); code != http.StatusOK {
+	s := &Server{CacheDir: filepath.Join(dir, "cache")}
+	ts := startTestServer(t, s)
+	if code := userOpen(t, s, ts.URL, keptDoc); code != http.StatusOK {
 		t.Fatalf("open kept: %d", code)
 	}
-	if code := userOpen(t, ts.URL, goneDoc); code != http.StatusOK {
+	if code := userOpen(t, s, ts.URL, goneDoc); code != http.StatusOK {
 		t.Fatalf("open gone: %d", code)
 	}
 	if body := getBody(t, ts.URL+"/"); !strings.Contains(body, "Leaves soon") || !strings.Contains(body, homePath(gone)) {

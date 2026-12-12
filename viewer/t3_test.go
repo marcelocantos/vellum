@@ -94,7 +94,11 @@ func (f *t3Fixture) ask(t *testing.T, frames ...string) []map[string]any {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(f.ts.URL, "http")+T3PluginPath, nil)
+	token, err := f.s.ensureOpenToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(f.ts.URL, "http")+T3PluginPath+"?"+openQueryKey+"="+token, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,6 +165,39 @@ func TestT3_ProbeDeclaresMarkdownLinks(t *testing.T) {
 	// hover must be on the wire as false: absent means "show on hover".
 	if !strings.Contains(body, `"hover":false`) {
 		t.Fatalf("probe does not turn the hover card off: %s", body)
+	}
+}
+
+// TestT3_UnauthenticatedSocketDoesNotGrant is 🎯T118. Any local process
+// can dial the plugin socket. A surface request on that dial, with no
+// proof it is the T3 client the viewer advertised to, must not add a root.
+func TestT3_UnauthenticatedSocketDoesNotGrant(t *testing.T) {
+	f := newT3Fixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(f.ts.URL, "http")+T3PluginPath, nil)
+	if err == nil {
+		defer conn.CloseNow()
+		if err := conn.Write(ctx, websocket.MessageText, []byte(linkRequest("evil", f.doc))); err != nil {
+			t.Fatal(err)
+		}
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg map[string]any
+		if err := json.Unmarshal(data, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if msg["ok"] == true {
+			t.Fatalf("unauthenticated surface succeeded: %v", msg)
+		}
+	}
+	if err := f.s.checkServed(f.doc); err == nil {
+		t.Fatal("unauthenticated socket added a served root")
+	}
+	if _, err := os.Stat(filepath.Join(f.s.CacheDir, rootsFileName)); err == nil {
+		t.Fatal("unauthenticated socket wrote roots.json")
 	}
 }
 
@@ -422,7 +459,11 @@ func TestT3_ActivateOpensHereAndDeclinesElsewhere(t *testing.T) {
 		t.Fatalf("a click elsewhere: %v, opened %v; want a decline and nothing opened here", a, opened)
 	}
 	a = f.ask(t, activateRequest("r2", f.doc, true))[0]
-	want := "http://127.0.0.1:18999" + pathURL(f.doc)
+	token, err := f.s.ensureOpenToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "http://127.0.0.1:18999" + pathURL(f.doc) + "?" + openQueryKey + "=" + token
 	if handled(a) != true || len(opened) != 1 || opened[0] != want {
 		t.Fatalf("a click here: %v, opened %v; want handled and %s", a, opened, want)
 	}
@@ -491,7 +532,12 @@ func TestT3Advertise_WritesAndRemovesItsOwnFile(t *testing.T) {
 	data := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", data)
 	addr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 49152}
-	remove, err := t3Advertise(addr)
+	s := &Server{CacheDir: t.TempDir()}
+	token, err := s.ensureOpenToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove, err := t3Advertise(addr, token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +551,7 @@ func TestT3Advertise_WritesAndRemovesItsOwnFile(t *testing.T) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Protocol != 1 || m.ID != T3PluginID || m.Name != T3PluginName || m.Connection.Kind != "server" || m.Connection.BaseURL != "http://127.0.0.1:49152/t3" {
+	if m.Protocol != 1 || m.ID != T3PluginID || m.Name != T3PluginName || m.Connection.Kind != "server" || m.Connection.BaseURL != "http://127.0.0.1:49152/t3?"+openQueryKey+"="+token {
 		t.Fatalf("manifest %+v", m)
 	}
 	if runtime.GOOS != "windows" {
@@ -523,7 +569,7 @@ func TestT3Advertise_WritesAndRemovesItsOwnFile(t *testing.T) {
 	}
 
 	// A file another viewer wrote under the same name is not ours to remove.
-	remove, err = t3Advertise(addr)
+	remove, err = t3Advertise(addr, token)
 	if err != nil {
 		t.Fatal(err)
 	}

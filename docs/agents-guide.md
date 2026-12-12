@@ -464,8 +464,9 @@ already work with files and `convert`.
   (a raster image, or an SVG file when the request carries
   `X-T3-Gateway-Features: plugin-policy`) and the watch, task-toggle,
   edit, fragment and editor
-  routes; nothing else. A request to it never grants a folder: only T3's
-  link request does.
+  routes; nothing else. A request to it never grants a folder. A link
+  request grants one only on the WebSocket opened at the advertised URL,
+  which carries the viewer's per-launch secret.
   Every route except `/healthz` refuses a Host that is not loopback or
   `localhost`, and a foreign Origin. A cross-site request is served only
   when it is a top-level `GET` navigation (a link followed from another
@@ -473,20 +474,19 @@ already work with files and `convert`.
   frames and every action route (`/mcp`, clipboard, reveal, task-toggle,
   edit) get 403 (🎯T57).
   **Served folders.** The server serves only folders a Markdown document
-  was opened from. To show a document, open its URL and nothing more:
-  `open "http://127.0.0.1:18742/abs/path/doc.md"` (percent-encode spaces).
-  No `vellum view` call is needed first. A `GET` of a `.md`/`.markdown`
-  URL that no page made (a browser opened by `open`, a typed URL, a
-  bookmark, `curl`) serves the git work tree the document is in, or else
-  its folder, from then on. Only a Markdown URL does this: opening an
-  image, SVG, HTML or PDF URL from a folder not yet served gets 403, as
-  does anything a page links to or loads from such a folder, so open a
-  Markdown document from that folder first. A reload repeats the request
-  as it was first made, so reloading a tab that was reached by a link
-  (from another document or another site) is refused too while its
-  folder is not served; a tab opened before v0.43.0, which introduced
-  the rule, can be in that state. Open the URL afresh. Each server keeps
-  its own list (the newest 64, kept across restarts).
+  was opened from. `vellum view` (and the macOS file handler, which calls
+  it) opens the document's URL with a per-launch secret. The viewer checks
+  that secret, grants the git work tree the document is in, or else its
+  folder, and redirects so the secret leaves the address bar, leaving an
+  HttpOnly cookie for that browser. A later typed URL or bookmark in the
+  same browser grants another folder. A link, a reload of a page reached
+  by a link, `curl`, and a request that only forges fetch metadata do not.
+  Only a Markdown URL does this: opening an image, SVG, HTML or PDF URL
+  from a folder not yet served gets 403, as does anything a page links to
+  or loads from such a folder, so open a Markdown document from that folder
+  first. Each server keeps its own list (the newest 64, kept across
+  restarts). The secret is a file of mode 0600 in the view cache; it is
+  not something to put on a URL by hand.
   The user can opt out: `viewer.folders` in `config.yaml` lists folders
   served from the start with everything beneath them (`~` is the home
   folder, `/` is everything; a folder missing on this machine is

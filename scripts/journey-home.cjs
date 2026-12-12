@@ -4,6 +4,7 @@
 // inherits the caller's environment grants the journey's temp folder
 // into the user's list. The home here belongs to this run.
 // PUPPETEER_CACHE_DIR stays on the real cache so mmdc can find Chrome.
+const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const net = require("node:net");
@@ -42,4 +43,35 @@ async function freePort() {
   return port;
 }
 
-module.exports = { freePort, isolatedEnv, listenLoopback };
+// open-token is the per-launch secret the viewer writes under os.UserCacheDir.
+// darwin ignores XDG_CACHE_HOME; the path has to match Go's.
+function openTokenFile(home) {
+  let base;
+  if (process.platform === "darwin") {
+    base = path.join(home, "Library", "Caches");
+  } else if (process.platform === "win32") {
+    base = path.join(home, "AppData", "Local");
+  } else {
+    base = path.join(home, ".cache");
+  }
+  return path.join(base, "vellum", "view", "open-token");
+}
+
+async function readOpenToken(home) {
+  const file = openTokenFile(home);
+  const deadline = Date.now() + 10000;
+  for (;;) {
+    try {
+      const token = fs.readFileSync(file, "utf8").trim();
+      if (/^[0-9a-f]{64}$/.test(token)) return token;
+    } catch (e) {}
+    if (Date.now() > deadline) throw new Error("timed out waiting for open token at " + file);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+function withOpenToken(url, token) {
+  return url + (url.includes("?") ? "&" : "?") + "open=" + token;
+}
+
+module.exports = { freePort, isolatedEnv, listenLoopback, openTokenFile, readOpenToken, withOpenToken };

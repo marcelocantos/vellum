@@ -19,9 +19,11 @@ import (
 )
 
 // The viewer serves only files inside the folders it serves: Server.Roots,
-// plus folders granted by direct-navigation requests and T3 link
-// requests. A browser page's links, images and fetches reach only what
-// is already served.
+// plus folders granted by an authorized open. On the view listener that
+// is a top-level navigation carrying the per-launch secret (open_auth.go).
+// On the T3 listener it is a link request on the WebSocket opened at the
+// advertised URL, which carries the same secret. A browser page's links,
+// images and fetches reach only what is already served.
 //
 // Every route that takes a path resolves it (symlinks and "..") and
 // compares the result with the resolved roots, then opens it through
@@ -32,8 +34,8 @@ import (
 // what makes a folder served. A reload repeats the request as it was first
 // made, so reloading a page reached by a link is still a page's request.
 var errOutsideRoots = errors.New("outside the folders this viewer serves. " +
-	"A folder is served once a Markdown document in it is opened from outside any page: " +
-	"enter the document's URL in the address bar, run `open <url>`, or run `vellum view <file>`. " +
+	"A folder is served when `vellum view` opens a Markdown document in it, " +
+	"or when the browser that opened it later opens another document's URL directly. " +
 	"Following a link does not count, nor does reloading a page that was reached by a link. " +
 	"To serve folders always, list them under viewer.folders in vellum's config.yaml")
 
@@ -73,7 +75,9 @@ func (r servedRoot) contains(resolved string) bool {
 // openedByUser checks for the Fetch Metadata browsers send for a typed
 // URL, a bookmark, or a link opened from another application such as
 // vellum view. This filters out page requests and converters' built-in
-// fetches. A raw HTTP client controls these headers.
+// fetches. It is not authorization: a raw HTTP client controls these
+// headers. The per-launch secret is what makes an open this viewer's
+// (see openTokenMatches).
 func openedByUser(r *http.Request) bool {
 	sites := r.Header.Values(secFetchSiteHeader)
 	if len(sites) == 0 {

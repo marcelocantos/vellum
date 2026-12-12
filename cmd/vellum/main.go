@@ -479,8 +479,8 @@ variable is an absolute path, otherwise ~/.local/share/t3code/plugins.
 Enable it once in T3 Code under Settings → Plugins.
 
 The server serves only folders a Markdown document was opened from
-(vellum view, a typed URL, open <url>). To serve folders from the
-start, list them in config.yaml:
+(vellum view, or a typed URL in the browser that view opened). To serve
+folders from the start, list them in config.yaml:
 
   viewer:
     folders:
