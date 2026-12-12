@@ -49,9 +49,8 @@ const pptxReader = "gfm+fenced_divs+definition_lists"
 // Markdown image for pandoc.
 var mermaidPNGSrcRe = regexp.MustCompile(`<img src="(data:image/png;base64,[A-Za-z0-9+/=]+)"`)
 
-// TemplatesDir returns the directory bare template names resolve under:
-// $XDG_CONFIG_HOME/vellum/templates or ~/.config/vellum/templates
-// (%APPDATA%\vellum\templates on Windows).
+// TemplatesDir returns the templates subdirectory of the per-user config
+// directory (see xdg.ConfigDir). Bare template names resolve there.
 func TemplatesDir() (string, error) {
 	dir, err := xdg.ConfigDir()
 	if err != nil {

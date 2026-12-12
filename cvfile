@@ -55,14 +55,10 @@ $binary: $gosrc go.mod go.sum
 !test: deps-present
     $runner $withcc env VELLUM_REQUIRE_DEPS=1 $go test ./... -count=1 -race
 
-# Ratchet: the baseline is zero skips, locked in both directions. A new
-# skip must be a deliberate commit that moves this number, not a silent
-# loss of coverage.
-#
-# One class is permitted: pasteboard tests on a headless machine, where
-# NSPasteboard genuinely cannot work. Their skip reason must say
-# "pasteboard". Every other skip fails the census, so a converter test
-# can never quietly stop running again.
+# The census compares the number of --- SKIP lines with the number of
+# lines containing "pasteboard" in the markers and their preceding lines.
+# The lookback can match a skip reason in verbose output. A matching test
+# name or other log line in the same window also counts.
 !skip-census:
     $runner $withcc sh -c 'out=$$(VELLUM_REQUIRE_DEPS=1 $go test ./... -count=1 -race -v 2>&1); \
         all=$$(echo "$$out" | grep -c -- "--- SKIP" || true); \

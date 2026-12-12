@@ -36,8 +36,8 @@ const (
 // rather than deleted; `cv gate` runs them for real on a developer Mac,
 // which is where this darwin-only surface has to work.
 //
-// The skip reason must mention "pasteboard": cv's skip-census permits
-// exactly this class and fails on any other skip.
+// These skips report why pasteboard is unavailable. The verbose Go output
+// places the one-line reason beside the skip marker for cv's skip census.
 func requirePasteboard(t *testing.T) {
 	t.Helper()
 	lockPasteboard(t)
