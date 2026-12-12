@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -182,24 +183,26 @@ func TestServer_DocumentHTMLCannotRun(t *testing.T) {
 	}
 }
 
-// documentStyleSrc and documentImgSrc are the document page's style and
-// image sources. documentCSP may not add a source, and may not replace
-// either list with a looser one.
+// documentStyleSrc and documentImgSrc list the document page's style and
+// image sources.
 const (
 	documentStyleSrc = "'self' 'unsafe-inline' https:"
 	documentImgSrc   = "* data: blob:"
 )
 
-// documentStyleAndImageCSP is the shipped style-src and img-src of a
-// document page. Anything else, including an extra '*' or
-// 'unsafe-inline', is a different policy. The old test never read these
-// two directives, so a change there stayed green.
+// documentStyleAndImageCSP checks both source lists. CSP matches a URL
+// against any source expression, so order within each list is irrelevant.
 func documentStyleAndImageCSP(directives map[string]string) error {
-	if directives["style-src"] != documentStyleSrc {
-		return fmt.Errorf("style-src = %q, want %q", directives["style-src"], documentStyleSrc)
-	}
-	if directives["img-src"] != documentImgSrc {
-		return fmt.Errorf("img-src = %q, want %q", directives["img-src"], documentImgSrc)
+	for _, directive := range []struct{ name, sources string }{
+		{"style-src", documentStyleSrc},
+		{"img-src", documentImgSrc},
+	} {
+		value := directives[directive.name]
+		got := slices.Sorted(strings.FieldsSeq(value))
+		want := slices.Sorted(strings.FieldsSeq(directive.sources))
+		if !slices.Equal(got, want) {
+			return fmt.Errorf("%s = %q, want sources %q", directive.name, value, directive.sources)
+		}
 	}
 	return nil
 }
@@ -207,6 +210,13 @@ func documentStyleAndImageCSP(directives map[string]string) error {
 // The CSP is the second layer: it must refuse inline script, script
 // URLs and remote script even if the sanitiser let one through.
 func TestServer_DocumentCSP(t *testing.T) {
+	if err := documentStyleAndImageCSP(map[string]string{
+		"style-src": "https: 'unsafe-inline' 'self'",
+		"img-src":   "blob: * data:",
+	}); err != nil {
+		t.Fatalf("reordered CSP sources: %v", err)
+	}
+
 	// style-src * and an img-src that adds 'unsafe-inline' leave
 	// default-src and script-src alone, which is all the old test read.
 	extraStar := map[string]string{
