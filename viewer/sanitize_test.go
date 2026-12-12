@@ -4,10 +4,12 @@
 package viewer
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -181,9 +183,63 @@ func TestServer_DocumentHTMLCannotRun(t *testing.T) {
 	}
 }
 
+// documentStyleSrc and documentImgSrc list the document page's style and
+// image sources.
+const (
+	documentStyleSrc = "'self' 'unsafe-inline' https:"
+	documentImgSrc   = "* data: blob:"
+)
+
+// documentStyleAndImageCSP checks both source lists. CSP matches a URL
+// against any source expression, so order within each list is irrelevant.
+func documentStyleAndImageCSP(directives map[string]string) error {
+	for _, directive := range []struct{ name, sources string }{
+		{"style-src", documentStyleSrc},
+		{"img-src", documentImgSrc},
+	} {
+		value := directives[directive.name]
+		got := slices.Sorted(strings.FieldsSeq(value))
+		want := slices.Sorted(strings.FieldsSeq(directive.sources))
+		if !slices.Equal(got, want) {
+			return fmt.Errorf("%s = %q, want sources %q", directive.name, value, directive.sources)
+		}
+	}
+	return nil
+}
+
 // The CSP is the second layer: it must refuse inline script, script
 // URLs and remote script even if the sanitiser let one through.
 func TestServer_DocumentCSP(t *testing.T) {
+	if err := documentStyleAndImageCSP(map[string]string{
+		"style-src": "https: 'unsafe-inline' 'self'",
+		"img-src":   "blob: * data:",
+	}); err != nil {
+		t.Fatalf("reordered CSP sources: %v", err)
+	}
+
+	// style-src * and an img-src that adds 'unsafe-inline' leave
+	// default-src and script-src alone, which is all the old test read.
+	extraStar := map[string]string{
+		"style-src": documentStyleSrc + " *",
+		"img-src":   documentImgSrc,
+	}
+	if err := documentStyleAndImageCSP(extraStar); err == nil {
+		t.Fatal("negative control: style-src with an extra * still counts as the named directive")
+	}
+	extraInline := map[string]string{
+		"style-src": documentStyleSrc,
+		"img-src":   documentImgSrc + " 'unsafe-inline'",
+	}
+	if err := documentStyleAndImageCSP(extraInline); err == nil {
+		t.Fatal("negative control: img-src with an extra 'unsafe-inline' still counts as the named directive")
+	}
+	if err := documentStyleAndImageCSP(map[string]string{
+		"style-src": "*",
+		"img-src":   "*",
+	}); err == nil {
+		t.Fatal("negative control: style-src * and img-src * still count as the named directives")
+	}
+
 	dir, md := writeDoc(t, "# Doc\n")
 	s := &Server{CacheDir: filepath.Join(dir, "cache"), Roots: []string{dir}}
 	ts := startTestServer(t, s)
@@ -204,6 +260,9 @@ func TestServer_DocumentCSP(t *testing.T) {
 		script := directives["script-src"]
 		if script == "" || directives["default-src"] != "'none'" {
 			t.Fatalf("CSP %q: want default-src 'none' and a script-src", csp)
+		}
+		if err := documentStyleAndImageCSP(directives); err != nil {
+			t.Fatalf("CSP %q: %v", csp, err)
 		}
 		for _, banned := range []string{"'unsafe-inline'", "'unsafe-eval'", "*", "data:", "http:", "https:", "'self'"} {
 			for _, tok := range strings.Fields(script) {
