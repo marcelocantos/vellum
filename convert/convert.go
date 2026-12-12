@@ -7,6 +7,7 @@ package convert
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"html/template"
 	"os"
@@ -73,6 +74,8 @@ type Options struct {
 }
 
 var htmlTmpl = template.Must(template.New("page").Parse(embed.HTMLTemplate))
+
+const utf8BOM = "\uFEFF"
 
 var md = goldmark.New(
 	goldmark.WithExtensions(
@@ -258,17 +261,22 @@ func Render(ctx context.Context, src []byte, opts *Options) (html string, soft [
 		mermaidFmt = opts.MermaidFormat
 	}
 	mermaid := newMermaidPreprocessor(mermaidFmt)
-	processed := math.Extract(string(src))
+	processed := math.Extract(strings.TrimPrefix(string(src), utf8BOM))
 	processed = mermaid.Extract(processed)
 
-	htmlContent, title, err := renderMarkdown([]byte(processed), opts != nil && opts.SourceLines)
+	sourceLines := opts != nil && opts.SourceLines
+	var taskProof string
+	if sourceLines && opts.Sanitize {
+		taskProof = rand.Text()
+	}
+	htmlContent, title, err := renderMarkdown([]byte(processed), sourceLines, taskProof)
 	if err != nil {
 		return "", nil, fmt.Errorf("rendering markdown: %w", err)
 	}
 	// Before vellum adds its own markup (placeholders, fragments, the
 	// Contents block), so only what the document brought is filtered.
 	if opts != nil && opts.Sanitize {
-		htmlContent = safehtml.Document(htmlContent)
+		htmlContent = safehtml.DocumentWithTasks(htmlContent, taskProof)
 	}
 
 	htmlContent = mermaid.deferAll(math.deferAll(htmlContent))
@@ -353,10 +361,10 @@ func Render(ctx context.Context, src []byte, opts *Options) (html string, soft [
 	return fullHTML, soft, nil
 }
 
-func renderMarkdown(src []byte, sourceLines bool) (htmlContent string, title string, err error) {
+func renderMarkdown(src []byte, sourceLines bool, taskProof string) (htmlContent string, title string, err error) {
 	pctx := parser.NewContext()
 	if sourceLines {
-		pctx.Set(sourceLinesKey, true)
+		pctx.Set(sourceLinesKey, taskProof)
 	}
 	var buf bytes.Buffer
 	if err := md.Convert(src, &buf, parser.WithContext(pctx)); err != nil {

@@ -168,6 +168,11 @@ func TestOverlappingMarkdownCacheMisses(t *testing.T) {
 		t.Fatal(err)
 	}
 	cachePath := filepath.Join(cacheDir, cacheName(md, ".html"))
+	info, err := os.Stat(md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := []byte("<!--vellum-source " + stampFormat + " " + taskStamp(info, []byte("# doc\n")) + "-->\n")
 	// A miss that still writes the fixed cachePath+".tmp" fails here
 	// instead of racing the other miss on that name.
 	if err := os.Mkdir(cachePath+".tmp", 0o755); err != nil {
@@ -236,7 +241,8 @@ func TestOverlappingMarkdownCacheMisses(t *testing.T) {
 			if err != nil {
 				continue
 			}
-			if !bytes.Equal(b, []byte(bodyA)) && !bytes.Equal(b, []byte(bodyB)) {
+			body, ok := bytes.CutPrefix(b, prefix)
+			if !ok || (!bytes.Equal(body, []byte(bodyA)) && !bytes.Equal(body, []byte(bodyB))) {
 				bad.Store(len(b))
 				return
 			}
@@ -269,7 +275,8 @@ func TestOverlappingMarkdownCacheMisses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(final, []byte(bodyA)) && !bytes.Equal(final, []byte(bodyB)) {
+	final, stamped := bytes.CutPrefix(final, prefix)
+	if !stamped || (!bytes.Equal(final, []byte(bodyA)) && !bytes.Equal(final, []byte(bodyB))) {
 		t.Fatalf("cache path holds %d bytes, not one complete render", len(final))
 	}
 	if v := bad.Load(); v != nil {

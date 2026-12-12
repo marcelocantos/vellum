@@ -181,6 +181,7 @@ func TestEdit_OverlappingWritersOnOneStamp(t *testing.T) {
 				t.Fatalf("GET %d", resp.StatusCode)
 			}
 			stamp := resp.Header.Get(StampHeader)
+			toggleStamp, _ := renderTasks(t, ts.URL, md)
 
 			q := url.Values{}
 			q.Set("path", md)
@@ -190,7 +191,7 @@ func TestEdit_OverlappingWritersOnOneStamp(t *testing.T) {
 			if tasks[0].Checked {
 				q.Set("checked", "1")
 			}
-			q.Set(StampParam, stamp)
+			q.Set(StampParam, toggleStamp)
 			toggleURL := ts.URL + ChromeTaskTogglePath + "?" + q.Encode()
 
 			var wg sync.WaitGroup
@@ -218,6 +219,47 @@ func TestEdit_OverlappingWritersOnOneStamp(t *testing.T) {
 			assertOneCommit(t, md, []writerOutcome{<-out, <-out})
 		})
 	}
+
+	// Two clicks that both read the stamp before either write. The first
+	// lands; the second is refused and its bytes are not the file.
+	t.Run("two task toggles", func(t *testing.T) {
+		const src = "- [ ] one\n- [ ] two\n"
+		tasks, err := convert.Tasks([]byte(src))
+		if err != nil || len(tasks) != 2 {
+			t.Fatalf("tasks: %v (%d)", err, len(tasks))
+		}
+		payloads := make([]string, 2)
+		for i, task := range tasks {
+			out, err := toggleTask([]byte(src), task.Index, task.Line, task.Checked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payloads[i] = string(out)
+		}
+		md, s, ts := editRaceDoc(t, src)
+		stamp, _ := renderTasks(t, ts.URL, md)
+
+		var wg sync.WaitGroup
+		out := make(chan writerOutcome, 2)
+		start := func(i int) func() {
+			return func() {
+				q := url.Values{}
+				q.Set("path", md)
+				q.Set("index", strconv.Itoa(tasks[i].Index))
+				q.Set("line", strconv.Itoa(tasks[i].Line))
+				q.Set("checked", "0")
+				q.Set(StampParam, stamp)
+				req, err := http.NewRequest(http.MethodPost, ts.URL+ChromeTaskTogglePath+"?"+q.Encode(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				startWriter(&wg, out, writerOutcome{name: "toggle " + strconv.Itoa(i), payload: payloads[i]}, req)
+			}
+		}
+		overlapAtWrite(t, s, start(0), start(1))
+		wg.Wait()
+		assertOneCommit(t, md, []writerOutcome{<-out, <-out})
+	})
 }
 
 func assertOneCommit(t *testing.T, md string, got []writerOutcome) {
@@ -255,11 +297,13 @@ func assertOneCommit(t *testing.T, md string, got []writerOutcome) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stamp := sourceStamp(info)
-	if win.stamp != stamp || !strings.Contains(win.body, "stamp "+stamp) {
-		t.Fatalf("winner %s stamp header %q body %q, file stamp %q", win.name, win.stamp, win.body, stamp)
-	}
-	if lose.stamp != stamp || !strings.Contains(lose.body, "stamp "+stamp) {
-		t.Fatalf("409 from %s stamp header %q body %q, want winner stamp %q", lose.name, lose.stamp, lose.body, stamp)
+	for _, result := range []writerOutcome{win, lose} {
+		stamp := sourceStamp(info)
+		if strings.HasPrefix(result.name, "toggle") {
+			stamp = taskStamp(info, file)
+		}
+		if result.stamp != stamp || !strings.HasSuffix(strings.TrimSpace(result.body), "stamp "+stamp) {
+			t.Fatalf("%s (%d) stamp header %q body %q, want file stamp %q", result.name, result.code, result.stamp, result.body, stamp)
+		}
 	}
 }

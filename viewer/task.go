@@ -4,17 +4,25 @@
 package viewer
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
 	"github.com/marcelocantos/vellum/convert"
 )
 
+// taskStamp also names the rendered bytes. Editors and synchronizers
+// can replace a file with one of the same size and preserve its mtime.
+func taskStamp(info os.FileInfo, src []byte) string {
+	return fmt.Sprintf("%s/%x", sourceStamp(info), sha256.Sum256(src))
+}
+
 // A task toggle names the exact checkbox the reader clicked: its index
 // among the document's task checkboxes, the source line of its marker
-// (both rendered onto the list item, see convert.TaskIndexAttr), the state
+// (both rendered onto the checkbox, see convert.TaskIndexAttr), the state
 // the reader saw, and in StampHeader the source stamp the page was
 // rendered from. The server checks every one against the file before it
 // changes a byte, and answers 409 when any differs: the document changed
@@ -85,8 +93,8 @@ func (s *Server) handleTaskToggle(w http.ResponseWriter, r *http.Request) {
 	}
 	// The stamp comes from the open file before it is read, so the bytes
 	// checked below are never older than the stamp compared here. The
-	// same stamp is checked again immediately before the write: a change
-	// that landed after the read must not be replaced by this page's copy.
+	// stamp is checked again just before replacing the file so a change
+	// that landed while preparing the toggle is refused.
 	// writeMu keeps a second click that read the old stamp from writing
 	// after this one has committed.
 	s.writeMu.Lock()
@@ -96,7 +104,7 @@ func (s *Server) handleTaskToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if current := sourceStamp(info); current != expected {
+	if current := taskStamp(info, src); current != expected {
 		stampConflict(w, current, "the file changed on disk since this page was rendered; reload to see the document as it is now")
 		return
 	}
@@ -105,19 +113,26 @@ func (s *Server) handleTaskToggle(w http.ResponseWriter, r *http.Request) {
 		stampConflict(w, expected, err.Error())
 		return
 	}
-	again, err := s.statServed(absPath)
+	var changedStamp string
+	after, err := s.writeServedIf(absPath, out, func() error {
+		latest, again, err := s.readServed(absPath)
+		if err != nil {
+			return err
+		}
+		if current := taskStamp(again, latest); current != expected || !os.SameFile(info, again) {
+			changedStamp = current
+			return &errTaskMoved{"the file changed on disk since this page was rendered"}
+		}
+		return nil
+	})
+	if changedStamp != "" {
+		stampConflict(w, changedStamp, err.Error())
+		return
+	}
 	if servedStatus(w, r, err) {
 		return
 	}
-	if current := sourceStamp(again); current != expected {
-		stampConflict(w, current, "the file changed on disk since this page was rendered; reload to see the document as it is now")
-		return
-	}
-	after, err := s.writeServed(absPath, out)
-	if servedStatus(w, r, err) {
-		return
-	}
-	stamp := sourceStamp(after)
+	stamp := taskStamp(after, out)
 	w.Header().Set(StampHeader, stamp)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write([]byte("stamp " + stamp + "\n"))

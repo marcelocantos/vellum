@@ -131,7 +131,7 @@ func ExtractFragments(src []byte, opts *Options) []Fragment {
 		mermaidFmt = opts.MermaidFormat
 	}
 	mermaid := newMermaidPreprocessor(mermaidFmt)
-	mermaid.Extract(math.Extract(string(src)))
+	mermaid.Extract(math.Extract(strings.TrimPrefix(string(src), utf8BOM)))
 	return append(math.fragments(), mermaid.fragments()...)
 }
 

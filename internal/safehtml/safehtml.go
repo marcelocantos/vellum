@@ -25,6 +25,7 @@ package safehtml
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -68,8 +69,7 @@ var allowedElements = map[atom.Atom]bool{
 
 // globalAttrs may appear on any allowed element. The data- attributes are
 // the ones vellum's renderer emits for the viewer (source lines, task
-// identity); a document that forges them can only point the viewer at
-// its own lines, which every write re-checks against the file.
+// identity). Only renderer-marked elements may name task controls.
 var globalAttrs = map[string]bool{
 	"id": true, "class": true, "title": true, "lang": true, "dir": true,
 	"align": true, "role": true, "style": true,
@@ -121,9 +121,19 @@ const reservedClassPrefix = "vellum-"
 
 var bodyContext = &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
 
+// TaskProofAttr carries a per-render value on the renderer's task controls.
+// It is consumed by DocumentWithTasks and never appears in the final HTML.
+const TaskProofAttr = "data-vellum-task-proof"
+
 // Document returns body (the HTML rendered for one Markdown document)
 // with everything not on the allow-list removed.
 func Document(body string) string {
+	return DocumentWithTasks(body, "")
+}
+
+// DocumentWithTasks retains task identity only on elements marked by
+// the renderer with the given proof.
+func DocumentWithTasks(body, proof string) string {
 	nodes, err := html.ParseFragment(strings.NewReader(body), bodyContext)
 	if err != nil {
 		// The reader is a string; parsing does not fail. Should it ever,
@@ -132,7 +142,7 @@ func Document(body string) string {
 	}
 	var b bytes.Buffer
 	for _, n := range nodes {
-		for _, kept := range cleanDocumentNode(n) {
+		for _, kept := range cleanDocumentNode(n, proof) {
 			_ = html.Render(&b, kept)
 		}
 	}
@@ -142,7 +152,7 @@ func Document(body string) string {
 // cleanDocumentNode returns what replaces n in its parent: n itself
 // (cleaned), n's cleaned children (unwrapped), or nothing (dropped). n is
 // detached from its parent first.
-func cleanDocumentNode(n *html.Node) []*html.Node {
+func cleanDocumentNode(n *html.Node, proof string) []*html.Node {
 	if n.Parent != nil {
 		n.Parent.RemoveChild(n)
 	}
@@ -165,12 +175,26 @@ func cleanDocumentNode(n *html.Node) []*html.Node {
 	if n.Namespace != "" || dropWithContent[n.DataAtom] {
 		return nil
 	}
-	children := cleanChildren(n)
+	children := cleanChildren(n, proof)
 	if !allowedElements[n.DataAtom] {
 		return children
 	}
 	if n.DataAtom == atom.Input && !isCheckbox(n) {
 		return nil
+	}
+	if proof != "" {
+		marked := false
+		for _, a := range n.Attr {
+			if a.Namespace == "" && a.Key == TaskProofAttr && a.Val == proof {
+				marked = true
+				break
+			}
+		}
+		if !marked {
+			n.Attr = slices.DeleteFunc(n.Attr, func(a html.Attribute) bool {
+				return a.Key == "data-task-index" || a.Key == "data-task-line"
+			})
+		}
 	}
 	n.Attr = cleanAttrs(n.DataAtom, n.Attr)
 	for _, c := range children {
@@ -179,11 +203,11 @@ func cleanDocumentNode(n *html.Node) []*html.Node {
 	return []*html.Node{n}
 }
 
-func cleanChildren(n *html.Node) []*html.Node {
+func cleanChildren(n *html.Node, proof string) []*html.Node {
 	var kids []*html.Node
 	for c := n.FirstChild; c != nil; {
 		next := c.NextSibling
-		kids = append(kids, cleanDocumentNode(c)...)
+		kids = append(kids, cleanDocumentNode(c, proof)...)
 		c = next
 	}
 	return kids

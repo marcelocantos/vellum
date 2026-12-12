@@ -46,6 +46,9 @@ func renderTasks(t *testing.T, ts, md string) (string, []servedTask) {
 		if strings.Contains(tm[3], "disabled") {
 			t.Fatalf("served task %d is disabled: %s", i, tm[0])
 		}
+		if !strings.Contains(tm[3], `data-task-index="`+tm[1]+`"`) || !strings.Contains(tm[3], `data-task-line="`+tm[2]+`"`) {
+			t.Fatalf("checkbox does not carry the served task identity: %s", tm[0])
+		}
 		tasks = append(tasks, servedTask{index: i, line: l, checked: strings.Contains(tm[3], "checked")})
 	}
 	if got := strings.Count(articleOf(page), `type="checkbox"`); got != len(tasks) {
@@ -135,15 +138,42 @@ func TestTaskToggle_ChangesExactlyTheClickedTask(t *testing.T) {
 		{"html comment and front matter",
 			"---\ntitle: T\n---\n<!--\n- [ ] commented\n-->\n\n- [ ] real\n", 0,
 			"---\ntitle: T\n---\n<!--\n- [ ] commented\n-->\n\n- [x] real\n"},
+		{"front matter holds a task-like line",
+			"---\ntitle: T\n- [ ] in front matter\n---\n\n- [ ] real\n", 0,
+			"---\ntitle: T\n- [ ] in front matter\n---\n\n- [x] real\n"},
 		{"same text twice",
 			"- [ ] same\n- [ ] same\n", 1,
 			"- [ ] same\n- [x] same\n"},
+		{"crlf code, quote and a duplicate real task",
+			"---\r\ntitle: T\r\n- [ ] in front matter\r\n---\r\n\r\n```\r\n- [ ] same\r\n```\r\n\r\n> - [ ] same\r\n\r\n- [ ] same\r\n", 1,
+			"---\r\ntitle: T\r\n- [ ] in front matter\r\n---\r\n\r\n```\r\n- [ ] same\r\n```\r\n\r\n> - [ ] same\r\n\r\n- [x] same\r\n"},
 		{"crlf line endings",
 			"- [ ] a\r\n- [x] b\r\n", 1,
 			"- [ ] a\r\n- [ ] b\r\n"},
 		{"tab-indented nested task",
 			"- [ ] outer\n\t- [ ] inner\n- [ ] other\n", 1,
 			"- [ ] outer\n\t- [x] inner\n- [ ] other\n"},
+		{"tab after bullet and inside marker",
+			"- [ ] same\n-\t[\t] same\n", 1,
+			"- [ ] same\n-\t[x] same\n"},
+		{"asterisk bullet",
+			"- [ ] same\n* [ ] same\n", 1,
+			"- [ ] same\n* [x] same\n"},
+		{"plus bullet",
+			"* [ ] same\n+ [ ] same\n", 1,
+			"* [ ] same\n+ [x] same\n"},
+		{"ordered list with a closing parenthesis",
+			"9) [ ] same\n10) [ ] same\n", 1,
+			"9) [ ] same\n10) [x] same\n"},
+		{"uppercase marker leaves another uppercase marker alone",
+			"- [X] same\n- [X] same\n", 1,
+			"- [X] same\n- [ ] same\n"},
+		{"task-like text inside an HTML block",
+			"<div>\n- [ ] same\n</div>\n\n- [ ] same\n", 0,
+			"<div>\n- [ ] same\n</div>\n\n- [x] same\n"},
+		{"UTF-8 BOM before the first task",
+			"\ufeff- [ ] same\n- [ ] same\n", 0,
+			"\ufeff- [x] same\n- [ ] same\n"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -167,9 +197,21 @@ func TestTaskToggle_ChangesExactlyTheClickedTask(t *testing.T) {
 			if code != http.StatusOK {
 				t.Fatalf("toggle back: %d %s", code, body)
 			}
-			// A tick is always written as a lower-case x.
-			back := strings.ReplaceAll(c.src, "[X]", "[x]")
-			if got, _ := os.ReadFile(md); string(got) != back {
+			// Only the clicked marker may be normalized. A tick uses x
+			// and an empty box uses a space, even if it started with a tab.
+			back := []byte(c.src)
+			for i := range back {
+				if back[i] == c.want[i] {
+					continue
+				}
+				switch back[i] {
+				case 'X':
+					back[i] = 'x'
+				case '\t':
+					back[i] = ' '
+				}
+			}
+			if got, _ := os.ReadFile(md); string(got) != string(back) {
 				t.Fatalf("toggle back:\n%q\nwant\n%q", got, back)
 			}
 		})
@@ -238,6 +280,38 @@ func TestTaskToggle_SecondClickOnTheSameStampIsRefused(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(md); string(got) != "- [x] one\n- [ ] two\n" {
 		t.Fatalf("file %q", got)
+	}
+}
+
+func TestTaskToggle_RefusesDifferentBytesWithTheSameFileMetadata(t *testing.T) {
+	const src = "- [ ] alpha\n- [ ] beta\n"
+	const edited = "- [ ] bravo\n- [ ] beta\n"
+	ts, md, _ := taskServer(t, src)
+	mtime := time.Unix(1_700_000_000, 0)
+	if err := os.Chtimes(md, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	stamp, tasks := renderTasks(t, ts, md)
+	if err := os.WriteFile(md, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(md, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	code, body := clickTask(t, ts, md, stamp, tasks[0])
+	if code != http.StatusConflict || !strings.Contains(body, "changed on disk") {
+		t.Fatalf("status %d, want 409 with a reason: %s", code, body)
+	}
+	got, err := os.ReadFile(md)
+	if err != nil || string(got) != edited {
+		t.Fatalf("file after the refused toggle: %q, %v", got, err)
+	}
+	if _, _, page := getText(t, ts+pathURL(md)); !strings.Contains(articleOf(page), "bravo") {
+		t.Fatal("reload served the previous version from the cache")
+	}
+	freshStamp, tasks := renderTasks(t, ts, md)
+	if code, body := clickTask(t, ts, md, freshStamp, tasks[0]); code != http.StatusOK {
+		t.Fatalf("click after reloading: status %d: %s", code, body)
 	}
 }
 

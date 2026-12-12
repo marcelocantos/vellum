@@ -13,6 +13,8 @@ import (
 	"github.com/yuin/goldmark/renderer"
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/marcelocantos/vellum/internal/safehtml"
 )
 
 // Attributes Options.SourceLines puts on a GFM task list item, so the
@@ -44,9 +46,11 @@ type Task struct {
 // a marker in a code block, a diagram or display math is not a task and
 // one inside a block quote is. Offsets are into src itself.
 func Tasks(src []byte) ([]Task, error) {
+	markdown := bytes.TrimPrefix(src, []byte(utf8BOM))
+	bomBytes := len(src) - len(markdown)
 	math := newMathPreprocessor()
 	mermaid := newMermaidPreprocessor(MermaidSVG)
-	processed := []byte(mermaid.Extract(math.Extract(string(src))))
+	processed := []byte(mermaid.Extract(math.Extract(string(markdown))))
 	doc := md.Parser().Parse(text.NewReader(processed))
 	var tasks []Task
 	for _, n := range taskBoxes(doc) {
@@ -55,15 +59,15 @@ func Tasks(src []byte) ([]Task, error) {
 			return nil, fmt.Errorf("task %d: no source position", len(tasks))
 		}
 		line, col := lineAndColumn(processed, off)
-		orig, ok := offsetAt(src, line, col)
+		orig, ok := offsetAt(markdown, line, col)
 		// Extraction keeps every line where it was and never touches a
 		// list marker, so the original has the same marker at the same
 		// place. Anything else is a renderer this code does not
 		// understand: refuse rather than guess.
-		if !ok || orig+3 > len(src) || !bytes.Equal(src[orig:orig+3], processed[off:off+3]) {
+		if !ok || orig+3 > len(markdown) || !bytes.Equal(markdown[orig:orig+3], processed[off:off+3]) {
 			return nil, fmt.Errorf("task %d: marker at line %d does not match the source", len(tasks), line)
 		}
-		tasks = append(tasks, Task{Index: len(tasks), Line: line, Offset: orig, Checked: n.IsChecked})
+		tasks = append(tasks, Task{Index: len(tasks), Line: line, Offset: bomBytes + orig, Checked: n.IsChecked})
 	}
 	return tasks, nil
 }
@@ -95,7 +99,7 @@ func taskMarkerOffset(box *extast.TaskCheckBox) (int, bool) {
 
 // annotateTasks gives each task list item TaskIndexAttr, TaskLineAttr and
 // the task-list-item class, and marks its checkbox for taskBoxRenderer.
-func annotateTasks(doc ast.Node, lineOf func(int) int) {
+func annotateTasks(doc ast.Node, lineOf func(int) int, proof string) {
 	for i, box := range taskBoxes(doc) {
 		off, ok := taskMarkerOffset(box)
 		if !ok {
@@ -106,8 +110,9 @@ func annotateTasks(doc ast.Node, lineOf func(int) int) {
 			continue
 		}
 		index := []byte(strconv.Itoa(i))
+		line := []byte(strconv.Itoa(lineOf(off)))
 		item.SetAttributeString(TaskIndexAttr, index)
-		item.SetAttributeString(TaskLineAttr, []byte(strconv.Itoa(lineOf(off))))
+		item.SetAttributeString(TaskLineAttr, line)
 		class := []byte(taskItemClass)
 		if v, ok := item.AttributeString("class"); ok {
 			if b, ok := v.([]byte); ok && len(b) > 0 {
@@ -116,6 +121,11 @@ func annotateTasks(doc ast.Node, lineOf func(int) int) {
 		}
 		item.SetAttributeString("class", class)
 		box.SetAttributeString(TaskIndexAttr, index)
+		box.SetAttributeString(TaskLineAttr, line)
+		if proof != "" {
+			item.SetAttributeString(safehtml.TaskProofAttr, []byte(proof))
+			box.SetAttributeString(safehtml.TaskProofAttr, []byte(proof))
+		}
 	}
 }
 
@@ -162,12 +172,18 @@ func (taskBoxRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
 			return ast.WalkContinue, nil
 		}
 		box := node.(*extast.TaskCheckBox)
-		_, viewer := box.AttributeString(TaskIndexAttr)
+		index, viewer := box.AttributeString(TaskIndexAttr)
 		_, _ = w.WriteString("<input")
 		if box.IsChecked {
 			_, _ = w.WriteString(` checked=""`)
 		}
-		if !viewer {
+		if viewer {
+			line, _ := box.AttributeString(TaskLineAttr)
+			_, _ = fmt.Fprintf(w, ` %s="%s" %s="%s"`, TaskIndexAttr, index, TaskLineAttr, line)
+			if proof, ok := box.AttributeString(safehtml.TaskProofAttr); ok {
+				_, _ = fmt.Fprintf(w, ` %s="%s"`, safehtml.TaskProofAttr, proof)
+			}
+		} else {
 			_, _ = w.WriteString(` disabled=""`)
 		}
 		_, _ = w.WriteString(` type="checkbox"> `)

@@ -33,7 +33,8 @@ const sourceLinesPriority = 10000
 type sourceLineTransformer struct{}
 
 func (sourceLineTransformer) Transform(doc *ast.Document, reader text.Reader, pc parser.Context) {
-	if pc.Get(sourceLinesKey) == nil {
+	proof, enabled := pc.Get(sourceLinesKey).(string)
+	if !enabled {
 		return
 	}
 	src := reader.Source()
@@ -64,7 +65,7 @@ func (sourceLineTransformer) Transform(doc *ast.Document, reader text.Reader, pc
 		n.SetAttributeString(SourceEndAttr, []byte(strconv.Itoa(max(last, first))))
 		return ast.WalkContinue, nil
 	})
-	annotateTasks(doc, lineOf)
+	annotateTasks(doc, lineOf, proof)
 }
 
 // blockStart is the source offset of a block's first line: its own

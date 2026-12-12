@@ -340,9 +340,20 @@ func (s *Server) readServed(p string) ([]byte, os.FileInfo, error) {
 // own (rename keeps its mtime and size), so a stamp made from it names
 // this write even if another lands right after it.
 func (s *Server) writeServed(p string, data []byte) (os.FileInfo, error) {
+	return s.writeServedIf(p, data, nil)
+}
+
+// writeServedIf checks the caller's precondition just before replacing
+// the target, after preparing the temporary file.
+func (s *Server) writeServedIf(p string, data []byte, check func() error) (os.FileInfo, error) {
 	if s.WriteFile != nil {
 		if err := s.checkServed(p); err != nil {
 			return nil, err
+		}
+		if check != nil {
+			if err := check(); err != nil {
+				return nil, err
+			}
 		}
 		if err := s.WriteFile(p, data); err != nil {
 			return nil, err
@@ -390,6 +401,12 @@ func (s *Server) writeServed(p string, data []byte) (os.FileInfo, error) {
 	if err := f.Close(); err != nil {
 		_ = root.Remove(tmp)
 		return nil, err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			_ = root.Remove(tmp)
+			return nil, err
+		}
 	}
 	if err := root.Rename(tmp, rel); err != nil {
 		_ = root.Remove(tmp)

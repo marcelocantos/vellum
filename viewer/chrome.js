@@ -343,6 +343,7 @@
   }
 
   const SCROLL_KEY = "vellum-scroll:" + source;
+  const TASK_ERROR_KEY = "vellum-task-error:" + source;
   const TASK_CONSENT_PERM = "vellum-task-edit";
   const TASK_CONSENT_SESS = "vellum-task-edit";
   const consentEl = document.getElementById("vellum-consent");
@@ -351,17 +352,23 @@
   let pendingTask = null;
   // The source stamp this page was rendered from (the server puts it on
   // the chrome). A task toggle sends it; a file changed since is refused.
-  let loadStamp = chrome.getAttribute("data-stamp") || null;
+  let taskStamp = chrome.getAttribute("data-stamp") || "";
+  // The watch socket reports the metadata portion of the render stamp.
+  let loadStamp = taskStamp.split("/", 1)[0] || null;
   let toggleInFlight = 0;
   // Toggles run one at a time, each naming the stamp the previous one
   // left, so two quick clicks never race each other's write.
   let toggleChain = Promise.resolve();
+  const pendingToggles = new WeakMap();
+  let taskError = "";
   // A watch stamp that arrived while a toggle was in flight: once the
   // toggles settle, anything but our own write reloads the page.
   let watchedDuringToggle = null;
 
   function adoptStamp(stamp) {
-    if (stamp) loadStamp = stamp;
+    if (!stamp) return;
+    taskStamp = stamp;
+    loadStamp = stamp.split("/", 1)[0];
   }
 
   // The server ends a write's answer, and a conflict's, with a line
@@ -410,8 +417,7 @@
     const el = document.activeElement;
     if (!(el instanceof Element) || !article || !article.contains(el)) return null;
     if (el instanceof HTMLInputElement && el.type === "checkbox") {
-      const item = el.closest("[data-task-index]");
-      const idx = item ? item.getAttribute("data-task-index") : null;
+      const idx = el.getAttribute("data-task-index");
       if (idx !== null && idx !== "") return { taskIndex: idx };
     }
     if (el.id) return { id: el.id };
@@ -434,7 +440,7 @@
     let el = null;
     if (focus.taskIndex != null && focus.taskIndex !== "") {
       el = article.querySelector(
-        '[data-task-index="' + CSS.escape(String(focus.taskIndex)) + '"] input[type=checkbox]'
+        'input[type=checkbox][data-task-index="' + CSS.escape(String(focus.taskIndex)) + '"]'
       );
     } else if (focus.id) {
       el = document.getElementById(focus.id);
@@ -490,6 +496,11 @@
   }
 
   function reloadView() {
+    if (taskError && status && !status.hidden && status.textContent === taskError) {
+      try {
+        sessionStore.setItem(TASK_ERROR_KEY, taskError);
+      } catch (e) {}
+    }
     persistScroll();
     location.reload();
   }
@@ -552,7 +563,7 @@
     if (consentEl) consentEl.hidden = false;
   }
 
-  // index and line name the task (the list item carries both); wasChecked
+  // index and line name the task (the rendered checkbox carries both); wasChecked
   // is the state the reader saw before clicking.
   function postTaskToggle(index, line, wasChecked) {
     const u =
@@ -560,7 +571,7 @@
       "&index=" + encodeURIComponent(String(index)) +
       "&line=" + encodeURIComponent(String(line)) +
       "&checked=" + (wasChecked ? "1" : "0") +
-      "&stamp=" + encodeURIComponent(loadStamp || "");
+      "&stamp=" + encodeURIComponent(taskStamp);
     return fetch(u, { method: "POST" }).then(function (resp) {
       return resp.text().then(function (text) {
         if (!resp.ok) {
@@ -572,13 +583,17 @@
   }
 
   function applyTaskToggle(input) {
-    const item = input.closest("[data-task-index]");
-    if (!item) return;
-    const index = parseInt(item.getAttribute("data-task-index"), 10);
-    const line = parseInt(item.getAttribute("data-task-line"), 10);
+    const index = parseInt(input.getAttribute("data-task-index"), 10);
+    const line = parseInt(input.getAttribute("data-task-line"), 10);
     if (isNaN(index) || isNaN(line)) return;
     // The box already shows the new state; the reader saw the other one.
     const wasChecked = !input.checked;
+    let pending = pendingToggles.get(input);
+    if (!pending) {
+      pending = { checked: wasChecked, count: 0 };
+      pendingToggles.set(input, pending);
+    }
+    pending.count++;
     // Record focus before the write. Watch will reload on the new stamp;
     // restoreScroll puts the same checkbox back under the keyboard.
     persistScroll();
@@ -588,13 +603,19 @@
         return postTaskToggle(index, line, wasChecked);
       })
       .then(function (text) {
+        pending.checked = !wasChecked;
         adoptStamp(parseStampLine(text));
       })
       .catch(function (err) {
-        input.checked = wasChecked;
-        setStatus(err.message || String(err), false);
+        taskError = err.message || String(err);
+        setStatus(taskError, false);
       })
       .then(function () {
+        pending.count--;
+        if (pending.count === 0) {
+          input.checked = pending.checked;
+          pendingToggles.delete(input);
+        }
         toggleInFlight--;
         settleToggles();
       });
@@ -1941,6 +1962,13 @@
   restoreScroll();
   hydrateDeferred();
   focusScrollPane();
+  try {
+    const message = sessionStore.getItem(TASK_ERROR_KEY);
+    if (message) {
+      sessionStore.removeItem(TASK_ERROR_KEY);
+      setStatus(message, false);
+    }
+  } catch (e) {}
   startWatch();
 
   if (article) {
@@ -1949,8 +1977,7 @@
     article.addEventListener("change", function (ev) {
       const t = ev.target;
       if (!(t instanceof HTMLInputElement) || t.type !== "checkbox") return;
-      const item = t.closest("[data-task-index]");
-      if (!item || !article.contains(item)) return;
+      if (!t.hasAttribute("data-task-index")) return;
       if (!taskConsent()) {
         pendingTask = { input: t, checked: t.checked };
         showConsent();

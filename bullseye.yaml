@@ -1849,19 +1849,24 @@ targets:
     discovered: 2026-11-21
   T64:
     name: Ticking a task checkbox in the viewer changes exactly the task clicked, or nothing and says why
-    status: identified
+    status: achieved
     value: 0.0
     cost: 0.0
+    attestation: 'Maker checks passed in cv jobs 2468, 2470 and 2471. Independent review rebased onto c52f958 and passed `cv gate` in cv job 2481 (macOS skip census 0, Windows green with its one allowed skip). The viewer HTTP rows exercise tabs, asterisk and plus bullets, ordered lists, uppercase markers, HTML blocks, and a UTF-8 BOM. A same-size edit with preserved mtime is refused and reload serves the new bytes. The Chrome viewer security journey passed with the real server and watch socket: two quick valid clicks land, a raw HTML checkbox leaves Markdown alone, and two refused clicks restore the box and retain the reason after reload. Removing the line check made `wrong_line` return 200. The guard was restored and the test passed. `writeMu` spans the first read through replacement, and the task stamp is rechecked immediately before rename. A process writing outside the viewer can still race the final check and rename.'
     acceptance:
     - '`go test ./convert/ -run TestTasks_` and `go test ./viewer/ -run ''TestTaskToggle_|TestChromeJS_Task''` pass: the page''s checkboxes and the server''s tasks are the same list (markers in fenced, tilde and indented code, Mermaid and display math are not tasks; quoted and loose-list tasks are), and a click changes only that task''s marker, in each case the report gives'
     - A click from a page whose file changed since it was rendered (task inserted above, same-size edit elsewhere, ticked elsewhere), or that names a task whose index, line or state no longer match, is refused with 409 and the file is left as it was; a missing stamp is 428
     - '`make test-viewer-security` in Chrome: the report''s document ticks the quoted task only; two quick clicks both land; a click after an outside edit writes nothing, unticks the box and shows the reason'
-    context: 'Defect hunt 2026-11-20 finding 3: the page numbered checkboxes with an HTML regex (which also skipped loose-list items) and the server counted `- [ ]` with a line regex (which saw fenced code and missed block quotes), so a click could rewrite a different line and report success. Now the renderer annotates each task item with its index and marker line (`convert.TaskIndexAttr`/`TaskLineAttr`), `convert.Tasks` lists the same tasks with byte offsets from the same parse, the page sends index, line, the state seen and its render stamp, and the server verifies all of them before flipping that one byte.'
+    context: |-
+      Defect hunt 2026-11-20 finding 3: the page numbered checkboxes with an HTML regex (which also skipped loose-list items) and the server counted `- [ ]` with a line regex (which saw fenced code and missed block quotes), so a click could rewrite a different line and report success. Now the renderer annotates each task item with its index and marker line (`convert.TaskIndexAttr`/`TaskLineAttr`), `convert.Tasks` lists the same tasks with byte offsets from the same parse, the page sends index, line, the state seen and its render stamp, and the server verifies all of them before flipping that one byte.
+
+      Achieved 2026-12-13: Maker checks passed in cv jobs 2468, 2470 and 2471. Independent review rebased onto c52f958 and passed `cv gate` in cv job 2481 (macOS skip census 0, Windows green with its one allowed skip). The viewer HTTP rows exercise tabs, asterisk and plus bullets, ordered lists, uppercase markers, HTML blocks, and a UTF-8 BOM. A same-size edit with preserved mtime is refused and reload serves the new bytes. The Chrome viewer security journey passed with the real server and watch socket: two quick valid clicks land, a raw HTML checkbox leaves Markdown alone, and two refused clicks restore the box and retain the reason after reload. Removing the line check made `wrong_line` return 200. The guard was restored and the test passed. `writeMu` spans the first read through replacement, and the task stamp is rechecked immediately before rename. A process writing outside the viewer can still race the final check and rename.
     tags:
     - viewer
     - data-loss
     origin: defect hunt 2026-11-20, finding 3
     discovered: 2026-11-21
+    achieved: 2026-12-13
   T65:
     name: A dollar sign inside any CommonMark code form stays in the code, in HTML, PDF, viewer and ADF output
     status: achieved
