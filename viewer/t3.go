@@ -207,6 +207,11 @@ func (s *Server) T3Handler() http.Handler {
 		ChromeEditPath:          true,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == T3PluginPath || strings.HasPrefix(r.URL.Path, T3PluginPath+"/") {
+			// The probe URL carries a launch credential. Protect it even
+			// when a browser visits it directly or the mux redirects it.
+			w.Header().Set("Referrer-Policy", "no-referrer")
+		}
 		// T3's gateway connects from this machine and forwards neither
 		// Origin nor fetch metadata, so it passes as a local client. A
 		// browser page that reaches this port directly is held to the

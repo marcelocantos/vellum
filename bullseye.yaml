@@ -451,10 +451,9 @@ targets:
     achieved: 2026-12-10
   T118:
     name: Only authorized opens can grant a served folder on either Vellum listener
-    status: achieved
+    status: converging
     value: 0.0
     cost: 0.0
-    attestation: cv job 2567 passed the full gate on the rebased source, including all seven browser journeys and the four-fetch converter regression. macOS reported 0 skips and Windows reported its one allowed skip. cv job 2564 ran T3's unchanged manifest scanner, HTTP probe and WebSocket connector from 3030fc5f30 against a fresh Vellum instance and read the linked card. The focused refusal suite passed in cv 2554. With one change per temporary Go overlay, cv 2555 (forged fetch metadata), 2556 (unauthenticated WebSocket), 2557 (browser and T3 shared credential), 2558 (previous browser launch), 2559 (previous T3 launch) and 2560 (rebinding Host) each failed at the expected authorization assertion. The overlays were removed.
     acceptance:
     - Requests without a trusted open authorization leave the served-root list unchanged, including direct HTTP with caller-chosen fetch metadata and requests to the T3 socket from an unauthenticated client.
     - A journey with fresh folders verifies `vellum view` across supported browsers and the T3 embedded click through its gateway. Any browser confirmation needed for direct URL opens is verified on the same path.
@@ -477,12 +476,15 @@ targets:
       The browser and T3 listeners have independently generated launch credentials. T3 discovery accepts the T3 credential in an opaque path segment, and the browser cookie grants only on the browser listener. T3 remembers approval by endpoint URL, so the user approves the newly advertised endpoint after a viewer restart.
 
       Achieved 2026-12-13: cv job 2567 passed the full gate on the rebased source, including all seven browser journeys and the four-fetch converter regression. macOS reported 0 skips and Windows reported its one allowed skip. cv job 2564 ran T3's unchanged manifest scanner, HTTP probe and WebSocket connector from 3030fc5f30 against a fresh Vellum instance and read the linked card. The focused refusal suite passed in cv 2554. With one change per temporary Go overlay, cv 2555 (forged fetch metadata), 2556 (unauthenticated WebSocket), 2557 (browser and T3 shared credential), 2558 (previous browser launch), 2559 (previous T3 launch) and 2560 (rebinding Host) each failed at the expected authorization assertion. The overlays were removed.
+
+      Reverted 2026-12-13: Independent rebased review: the view listener's raw-file serving path can return the browser token and T3 discovery manifest whenever their directories are inside a configured or previously granted root. Owner-only file modes do not constrain reads made by the viewer process on behalf of HTTP clients. The viewer must keep its authorization state private even when a root includes it. cv 2576 passed listener isolation, rotation, and Host refusal; cv 2575 and 2577 rejected test-only shared/reused credential mutations; cv 2579 passed the real T3 scanner, probe, and connector, plus the daemon output and rotation checks.
+
+      Review follow-up: cv 2573 passed the full gate after the rebase onto 266a07b (macOS skipped=0, Windows skipped=1 on the allowed list). The T3 probe sets Referrer-Policy: no-referrer, and the README documents approval after rotation. The serve-view daemon's own argv, stdout and stderr contained neither credential in cv 2579. Source review found that local T3 activation still hands the browser credential to the platform opener in its child-process argv.
     tags:
     - security
     - viewer
     origin: Independent review of 🎯T67, 2026-12-13
     discovered: 2026-12-13
-    achieved: 2026-12-13
   T119:
     name: Both overlapping PDF cache misses return a complete PDF on Windows
     status: identified

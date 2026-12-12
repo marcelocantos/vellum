@@ -147,6 +147,9 @@ func TestT3_ProbeDeclaresMarkdownLinks(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
 		t.Fatalf("probe: status %d, type %q", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
+	if resp.Header.Get("Referrer-Policy") != "no-referrer" || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatal("probe does not protect the launch credential from referrers or caches")
+	}
 	var probe t3Probe
 	if err := json.Unmarshal([]byte(body), &probe); err != nil {
 		t.Fatal(err)

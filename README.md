@@ -312,10 +312,10 @@ vellum takes over Markdown file links in a chat:
 When the T3 listener is enabled, `vellum serve-view` advertises itself in
 `$XDG_DATA_HOME/t3code/plugins` when that variable is an absolute path,
 otherwise `~/.local/share/t3code/plugins`. Enable
-**Vellum** once in T3 Code under **Settings → Plugins**. The card on a
-click from elsewhere, and no card when you only point at a link, need a
-T3 build with document cards (after 0.7.0); an older build opens the file
-its own way instead.
+**Vellum** in T3 Code under **Settings → Plugins**. Approve the new
+endpoint there when the viewer restarts. Opening cards from other
+devices requires a T3 build with document cards (after 0.7.0). Older
+builds open the file using T3’s default behavior.
 
 The card shows the same page as the browser, without the actions that
 would act on the host instead of your device (copy, PDF, show in Finder).
@@ -332,9 +332,9 @@ Inside the card:
 T3 reaches the viewer on a second loopback listener, which defaults to the
 view port plus one on macOS and is off elsewhere. `--t3-addr host:port` or
 `VELLUM_T3_ADDR` sets it; `off` disables it. That listener serves only
-what a card needs: no `/mcp`, no clipboard, no homepage. A request to it
-never makes the viewer serve a new folder; only T3 relaying your click on
-(or pointer over) a link does.
+what a card needs: no `/mcp`, no clipboard, no homepage. The viewer
+grants a new folder when T3 requests the link card over its authenticated
+connection.
 
 ## MCP server
 
