@@ -16,6 +16,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+const { isolatedEnv } = require("../scripts/journey-home.cjs");
 
 const ADDR = "127.0.0.1:19851";
 const ORIGIN = "http://" + ADDR;
@@ -273,7 +274,7 @@ async function waitFor(fn, msg, ms = 5000) {
   fs.chmodSync(file, 0o640);
   const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", ADDR], {
     stdio: "inherit",
-    env: Object.assign({}, process.env, { HOME: dir }),
+    env: isolatedEnv({ HOME: dir }),
   });
   const browser = await chromium.launch({ headless: true, channel: "chrome" });
   const shots = process.env.JOURNEY_SHOTS || "";

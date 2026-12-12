@@ -35,6 +35,7 @@ const http = require("node:http");
 const net = require("node:net");
 const zlib = require("node:zlib");
 const { spawn } = require("node:child_process");
+const { isolatedEnv } = require("./journey-home.cjs");
 const pw = require(path.join(__dirname, "..", "editor", "node_modules", "playwright"));
 
 const viewPort = 19855;
@@ -295,10 +296,11 @@ const png = Buffer.concat([
   );
 
   // The viewer advertises itself in a folder of this run's, never in the
-  // one a real T3 Code reads.
+  // one a real T3 Code reads. HOME is that folder too, so the
+  // served-folder list is not the user's.
   const home = path.join(base, "home");
   fs.mkdirSync(home);
-  const env = { ...process.env, XDG_DATA_HOME: path.join(home, "data") };
+  const env = isolatedEnv({ HOME: home, XDG_DATA_HOME: path.join(home, "data") });
   const server = spawn(
     process.env.VELLUM_BINARY || "./vellum",
     ["serve-view", "--addr", "127.0.0.1:" + viewPort, "--t3-addr", "127.0.0.1:" + t3Port],

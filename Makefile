@@ -28,26 +28,28 @@ verify-release:
 .PHONY: test-table-headers test-table-layout test-chrome test-editor test-t3 test-svg-fit
 
 # The journeys below run a serve-view of their own. It must not advertise
-# itself to a T3 Code running on this machine.
+# itself to a T3 Code running on this machine. The check fails the target
+# when that server writes the user's served-folder list.
 NO_T3 = VELLUM_T3_ADDR=off
+ROOTS_CHECK = ./scripts/served-folder-list-check.sh
 
 test-table-headers:
 	go build -o /tmp/vellum-table-journey ./cmd/vellum
-	$(NO_T3) NODE_PATH=editor/node_modules VELLUM_BINARY=/tmp/vellum-table-journey node scripts/table-header-journey.cjs
+	$(NO_T3) NODE_PATH=editor/node_modules VELLUM_BINARY=/tmp/vellum-table-journey $(ROOTS_CHECK) node scripts/table-header-journey.cjs
 
 # Requires `npm ci` in editor/, Chrome, and Playwright's Firefox
 # (`cd editor && npx playwright install firefox`). Firefox is the browser
 # that shows a table pushing the page into sideways scroll.
 test-table-layout:
 	go build -o /tmp/vellum-table-layout-journey ./cmd/vellum
-	$(NO_T3) VELLUM_BINARY=/tmp/vellum-table-layout-journey node scripts/table-layout-journey.cjs
+	$(NO_T3) VELLUM_BINARY=/tmp/vellum-table-layout-journey $(ROOTS_CHECK) node scripts/table-layout-journey.cjs
 
 # Requires `npm ci` in editor/, Chrome, Playwright's Firefox, and mmdc. SVG
 # images and diagrams are drawn as wide as the room allows and no larger
 # than their text warrants; a cached diagram's placeholder holds its box.
 test-svg-fit:
 	go build -o /tmp/vellum-svg-fit-journey ./cmd/vellum
-	$(NO_T3) VELLUM_BINARY=/tmp/vellum-svg-fit-journey node scripts/svg-fit-journey.cjs
+	$(NO_T3) VELLUM_BINARY=/tmp/vellum-svg-fit-journey $(ROOTS_CHECK) node scripts/svg-fit-journey.cjs
 
 # Requires `npm ci` in editor/, Chrome, Playwright's Firefox, and mmdc. The
 # viewer's chrome in a real browser: the bar's name and title, the contents
@@ -55,7 +57,7 @@ test-svg-fit:
 # the homepage link.
 test-chrome:
 	go build -o /tmp/vellum-chrome-journey ./cmd/vellum
-	$(NO_T3) VELLUM_BINARY=/tmp/vellum-chrome-journey node scripts/viewer-chrome-journey.cjs
+	$(NO_T3) VELLUM_BINARY=/tmp/vellum-chrome-journey $(ROOTS_CHECK) node scripts/viewer-chrome-journey.cjs
 
 # Requires `npm ci` in editor/ (Playwright), Chrome, and node with katex and
 # mmdc. Opens hostile documents in the viewer and checks nothing they carry
@@ -64,14 +66,14 @@ test-chrome:
 .PHONY: test-viewer-security
 test-viewer-security:
 	go build -o /tmp/vellum-security-journey ./cmd/vellum
-	$(NO_T3) NODE_PATH=editor/node_modules VELLUM_BINARY=/tmp/vellum-security-journey node scripts/viewer-security-journey.cjs
+	$(NO_T3) NODE_PATH=editor/node_modules VELLUM_BINARY=/tmp/vellum-security-journey $(ROOTS_CHECK) node scripts/viewer-security-journey.cjs
 
 # Requires `npm ci` in editor/, Chrome, Playwright's Firefox, and node with
 # katex and mmdc. The viewer as T3 Code shows it: in a sandboxed frame,
 # through a gateway that applies the rules of T3's plugin gateway.
 test-t3:
 	go build -o /tmp/vellum-t3-journey ./cmd/vellum
-	VELLUM_BINARY=/tmp/vellum-t3-journey node scripts/viewer-t3-journey.cjs
+	VELLUM_BINARY=/tmp/vellum-t3-journey $(ROOTS_CHECK) node scripts/viewer-t3-journey.cjs
 
 # Requires `npm ci` in editor/ and Chrome; drives the source editor end to
 # end (open, save, outside edits, conflict, close, theme, layout, offline).
@@ -80,4 +82,4 @@ test-t3:
 test-editor:
 	cd editor && npm run build
 	go build -o /tmp/vellum-editor-journey ./cmd/vellum
-	$(NO_T3) VELLUM_BINARY=/tmp/vellum-editor-journey node editor/journey.cjs
+	$(NO_T3) VELLUM_BINARY=/tmp/vellum-editor-journey $(ROOTS_CHECK) node editor/journey.cjs

@@ -22,6 +22,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
+const { isolatedEnv } = require("./journey-home.cjs");
 const http = require("node:http");
 const pw = require(path.join(__dirname, "..", "editor", "node_modules", "playwright"));
 
@@ -237,7 +238,7 @@ function measurePage({ gutter }) {
     res.end("sign in first");
   });
   await new Promise((resolve) => remote.listen(remotePort, "127.0.0.1", resolve));
-  const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port], { stdio: "inherit" });
+  const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port], { stdio: "inherit", env: isolatedEnv({ HOME: path.join(dir, "home") }) });
   const failures = [];
   const seen = [];
 

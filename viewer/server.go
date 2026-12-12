@@ -157,6 +157,11 @@ func (s *Server) cacheRoot() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Before the directory is created: a test whose cache is the user's
+	// served-folder directory fails here, and the list is left untouched.
+	if rootsListGuard != nil {
+		rootsListGuard(root)
+	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
 	}

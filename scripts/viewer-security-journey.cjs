@@ -20,6 +20,7 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+const { isolatedEnv } = require("./journey-home.cjs");
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -200,12 +201,10 @@ const PNG = Buffer.from(
   fs.mkdirSync(home);
   const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port], {
     stdio: "inherit",
-    env: Object.assign({}, process.env, {
+    env: isolatedEnv({
       HOME: home,
       XDG_CONFIG_HOME: path.join(home, ".config"),
       VELLUM_VIEW_ADDR: "",
-      // mmdc finds its Chrome under the real home, as the LaunchAgent does.
-      PUPPETEER_CACHE_DIR: process.env.PUPPETEER_CACHE_DIR || path.join(os.homedir(), ".cache", "puppeteer"),
     }),
   });
   const browser = await chromium.launch({ headless: true, channel: "chrome" });
@@ -440,11 +439,10 @@ const PNG = Buffer.from(
     const origin2 = "http://127.0.0.1:" + port2;
     server2 = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port2], {
       stdio: "inherit",
-      env: Object.assign({}, process.env, {
+      env: isolatedEnv({
         HOME: home2,
         XDG_CONFIG_HOME: path.join(home2, ".config"),
         VELLUM_VIEW_ADDR: "",
-        PUPPETEER_CACHE_DIR: process.env.PUPPETEER_CACHE_DIR || path.join(os.homedir(), ".cache", "puppeteer"),
       }),
     });
     await waitFor(async () => {

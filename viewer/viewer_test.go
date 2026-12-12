@@ -5,6 +5,7 @@ package viewer
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,10 +20,27 @@ import (
 
 func startTestServer(t *testing.T, s *Server) *httptest.Server {
 	t.Helper()
+	// An empty cache would be the user's served-folder directory. Give
+	// the test its own; the guard in cacheRoot refuses the user's.
 	if s.CacheDir == "" {
 		s.CacheDir = t.TempDir()
 	}
-	ts := httptest.NewServer(s.Handler())
+	// The HTTP server recovers a panic in a handler. A guard panic has
+	// to fail this test itself; any other panic still reaches the server.
+	handler := s.Handler()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			rec := recover()
+			if fmt.Sprint(rec) == "test touched the user's served-folder list" {
+				t.Errorf("%v", rec)
+				return
+			}
+			if rec != nil {
+				panic(rec)
+			}
+		}()
+		handler.ServeHTTP(w, r)
+	}))
 	t.Cleanup(ts.Close)
 	return ts
 }
