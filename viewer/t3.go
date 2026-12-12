@@ -5,6 +5,7 @@ package viewer
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -37,7 +38,7 @@ import (
 //     navigation headers does not grant a folder. T3 still has a
 //     listener of its own, where no HTTP request grants anything: only
 //     a link request on the plugin socket opened at the advertised URL
-//     does. That URL carries the per-launch secret (see open_auth.go).
+//     does. That URL carries a separate per-launch credential in its path.
 //   - Its capability covers the plugin's whole origin, so the T3 listener
 //     has only the routes an embedded page needs. No /mcp, no clipboard,
 //     no reveal, no PDF, no homepage, no raw file but a raster image.
@@ -69,9 +70,10 @@ const (
 	T3PluginID = "github.com/marcelocantos/vellum"
 	// T3PluginName is the name T3 shows in Settings → Plugins.
 	T3PluginName = "Vellum"
-	// T3PluginPath is the plugin endpoint on the T3 listener: a plain GET
-	// is T3's probe, a WebSocket upgrade is its protocol connection.
-	T3PluginPath = "/t3"
+	// T3PluginPath prefixes the advertised endpoint for T3's probe and
+	// plugin WebSocket. The next segment is the T3 launch credential.
+	T3PluginPath            = "/t3"
+	t3PluginEndpointPattern = T3PluginPath + "/{credential}"
 	// t3DocPrefix serves a document: /d/<token>, where the token is
 	// t3Token of its path.
 	t3DocPrefix = "/d/"
@@ -188,6 +190,7 @@ func (s *Server) T3Handler() http.Handler {
 		_, _ = io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc(T3PluginPath, s.handleT3Plugin)
+	mux.HandleFunc(t3PluginEndpointPattern, s.handleT3Plugin)
 	mux.HandleFunc(t3DocPrefix, s.handleT3Doc)
 	mux.HandleFunc(t3FilePrefix, s.handleT3File)
 	mux.HandleFunc(ChromeWatchPath, s.handleWatch)
@@ -198,9 +201,10 @@ func (s *Server) T3Handler() http.Handler {
 	mux.HandleFunc(ChromeFaviconPath, s.handleFavicon)
 	mux.Handle(ChromeKaTeXPrefix, http.StripPrefix(ChromeKaTeXPrefix, http.FileServerFS(embed.KaTeX())))
 	stateChanging := map[string]bool{
-		T3PluginPath:         true,
-		ChromeTaskTogglePath: true,
-		ChromeEditPath:       true,
+		T3PluginPath:            true,
+		t3PluginEndpointPattern: true,
+		ChromeTaskTogglePath:    true,
+		ChromeEditPath:          true,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// T3's gateway connects from this machine and forwards neither
@@ -242,13 +246,13 @@ func (s *Server) handleT3Plugin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// T3 probes and dials the same advertised URL. Discovery accepts an
+	// opaque path segment and the connector forwards it unchanged.
+	if subtle.ConstantTimeCompare([]byte(r.URL.Path), []byte(s.t3EndpointPath())) != 1 {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		// The discovery file names this URL with the launch secret. A dial
-		// of /t3 without it is not the T3 client this process advertised to.
-		if !s.openTokenMatches(r.URL.Query().Get(openQueryKey)) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
 		s.serveT3Socket(w, r)
 		return
 	}
@@ -399,7 +403,7 @@ func (s *Server) t3Activate(ctx context.Context, frame *t3Frame) t3Result {
 
 // t3LinkCard answers a link's surface request with the document's page.
 // This is the one place the T3 listener grants a folder. The socket was
-// opened at the advertised URL, so the caller holds the launch secret;
+// opened at the advertised URL, so the caller holds the T3 credential;
 // the request is T3 relaying the user's own click on a link, the same
 // act as opening the document with vellum view.
 func (s *Server) t3LinkCard(frame *t3Frame) t3Result {
@@ -583,6 +587,17 @@ type t3Connection struct {
 	BaseURL string `json:"baseUrl"`
 }
 
+// t3EndpointPath stays private to the discovery manifest and T3's
+// control connection. Card and asset paths are relative to the origin.
+func (s *Server) t3EndpointPath() string {
+	s.openMu.Lock()
+	defer s.openMu.Unlock()
+	if s.t3OpenToken == "" {
+		s.t3OpenToken = newOpenToken()
+	}
+	return T3PluginPath + "/" + s.t3OpenToken
+}
+
 // t3PluginDir is where T3 looks for advertisements:
 // $XDG_DATA_HOME/t3code/plugins, or ~/.local/share/t3code/plugins.
 func t3PluginDir() (string, error) {
@@ -600,10 +615,7 @@ func t3PluginDir() (string, error) {
 // returns a function that removes it, if it still holds what was written.
 // Each running viewer has its own file, named with its port, so a dev and
 // a release viewer never share one.
-func t3Advertise(ln net.Addr, openToken string) (remove func(), err error) {
-	if openToken == "" {
-		return nil, errors.New("open token is missing")
-	}
+func (s *Server) t3Advertise(ln net.Addr) (remove func(), err error) {
 	ta, ok := ln.(*net.TCPAddr)
 	if !ok {
 		return nil, errors.New("not a TCP listener")
@@ -623,7 +635,7 @@ func t3Advertise(ln net.Addr, openToken string) (remove func(), err error) {
 		Name:     T3PluginName,
 		Connection: t3Connection{
 			Kind:    "server",
-			BaseURL: "http://" + net.JoinHostPort("127.0.0.1", port) + T3PluginPath + "?" + openQueryKey + "=" + url.QueryEscape(openToken),
+			BaseURL: "http://" + net.JoinHostPort("127.0.0.1", port) + s.t3EndpointPath(),
 		},
 	}, "", "  ")
 	if err != nil {
@@ -656,22 +668,21 @@ func (s *Server) serveT3(ctx context.Context) {
 		report("T3 Code plugin off: " + err.Error())
 		return
 	}
-	token, err := s.ensureOpenToken()
-	if err != nil {
-		report("T3 Code plugin off: " + err.Error())
-		return
-	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		report("T3 Code plugin off: " + err.Error())
 		return
 	}
-	remove, err := t3Advertise(ln.Addr(), token)
+	remove, err := s.t3Advertise(ln.Addr())
 	if err != nil {
 		report("T3 Code plugin not advertised: " + err.Error())
 		remove = func() {}
 	}
-	srv := &http.Server{Handler: s.T3Handler(), ReadHeaderTimeout: readHeaderTimeout}
+	srv := &http.Server{
+		Handler:           s.T3Handler(),
+		ReadHeaderTimeout: readHeaderTimeout,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
 	go func() {
 		<-ctx.Done()
 		remove()

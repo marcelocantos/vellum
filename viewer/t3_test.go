@@ -4,6 +4,7 @@
 package viewer
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -94,11 +96,7 @@ func (f *t3Fixture) ask(t *testing.T, frames ...string) []map[string]any {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	token, err := f.s.ensureOpenToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(f.ts.URL, "http")+T3PluginPath+"?"+openQueryKey+"="+token, nil)
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(f.ts.URL, "http")+f.s.t3EndpointPath(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +143,7 @@ func gatewaySafe(path string) bool {
 
 func TestT3_ProbeDeclaresMarkdownLinks(t *testing.T) {
 	f := newT3Fixture(t)
-	resp, body := f.get(t, T3PluginPath)
+	resp, body := f.get(t, f.s.t3EndpointPath())
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
 		t.Fatalf("probe: status %d, type %q", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
@@ -173,31 +171,90 @@ func TestT3_ProbeDeclaresMarkdownLinks(t *testing.T) {
 // proof it is the T3 client the viewer advertised to, must not add a root.
 func TestT3_UnauthenticatedSocketDoesNotGrant(t *testing.T) {
 	f := newT3Fixture(t)
+	f.requireSocketRefused(t, T3PluginPath, nil)
+}
+
+func TestT3_BrowserCookieDoesNotAuthorizeSocket(t *testing.T) {
+	f := newT3Fixture(t)
+	view := startTestServer(t, f.s)
+	token, err := readOpenToken(f.s.CacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Establish a real viewer cookie on the browser port. Use a different
+	// folder than the one that the T3 listener will have to refuse.
+	browserDoc := filepath.Join(t.TempDir(), "browser.md")
+	mustWrite(t, browserDoc, "# Browser\n")
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Jar: jar}
+	resp, err := client.Do(openNavigation(t, ViewURL(view.URL, browserDoc)+"?"+openQueryKey+"="+token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("browser open: status %d, want 200", resp.StatusCode)
+	}
+
+	// Cookie jars match the host across ports. Confirm that the upgrade
+	// carries the cookie, then demand that each handshake be refused.
+	req, err := http.NewRequest(http.MethodGet, f.ts.URL+T3PluginPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cookie := range jar.Cookies(req.URL) {
+		req.AddCookie(cookie)
+	}
+	if openCookieValue(req) != token {
+		t.Fatal("missing cross-port cookie")
+	}
+	t.Run("cookie alone", func(t *testing.T) {
+		f.requireSocketRefused(t, T3PluginPath, &websocket.DialOptions{HTTPHeader: req.Header})
+	})
+	t.Run("browser credential in endpoint path", func(t *testing.T) {
+		f.requireSocketRefused(t, T3PluginPath+"/"+token, &websocket.DialOptions{HTTPHeader: req.Header})
+	})
+}
+
+func TestT3_PreviousLaunchEndpointDoesNotAuthorizeSocket(t *testing.T) {
+	first := &Server{}
+	f := newT3Fixture(t)
+	f.requireSocketRefused(t, first.t3EndpointPath(), nil)
+}
+
+func (f *t3Fixture) requireSocketRefused(t *testing.T, endpoint string, options *websocket.DialOptions) {
+	t.Helper()
+	rootsFile := filepath.Join(f.s.CacheDir, rootsFileName)
+	before, err := os.ReadFile(rootsFile)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(f.ts.URL, "http")+T3PluginPath, nil)
+	conn, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(f.ts.URL, "http")+endpoint, options)
 	if err == nil {
-		defer conn.CloseNow()
-		if err := conn.Write(ctx, websocket.MessageText, []byte(linkRequest("evil", f.doc))); err != nil {
-			t.Fatal(err)
-		}
-		_, data, err := conn.Read(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var msg map[string]any
-		if err := json.Unmarshal(data, &msg); err != nil {
-			t.Fatal(err)
-		}
-		if msg["ok"] == true {
-			t.Fatalf("unauthenticated surface succeeded: %v", msg)
-		}
+		conn.CloseNow()
+		t.Fatal("unauthorized socket was upgraded")
+	}
+	if resp == nil {
+		t.Fatal("expected an HTTP refusal from the T3 listener")
+	}
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("socket refusal: status %d, want 403", resp.StatusCode)
 	}
 	if err := f.s.checkServed(f.doc); err == nil {
 		t.Fatal("unauthenticated socket added a served root")
 	}
-	if _, err := os.Stat(filepath.Join(f.s.CacheDir, rootsFileName)); err == nil {
-		t.Fatal("unauthenticated socket wrote roots.json")
+	after, err := os.ReadFile(rootsFile)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) || (before == nil) != (after == nil) {
+		t.Fatal("unauthorized socket changed roots.json")
 	}
 }
 
@@ -533,11 +590,7 @@ func TestT3Advertise_WritesAndRemovesItsOwnFile(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", data)
 	addr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 49152}
 	s := &Server{CacheDir: t.TempDir()}
-	token, err := s.ensureOpenToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	remove, err := t3Advertise(addr, token)
+	remove, err := s.t3Advertise(addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,12 +604,15 @@ func TestT3Advertise_WritesAndRemovesItsOwnFile(t *testing.T) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Protocol != 1 || m.ID != T3PluginID || m.Name != T3PluginName || m.Connection.Kind != "server" || m.Connection.BaseURL != "http://127.0.0.1:49152/t3?"+openQueryKey+"="+token {
-		t.Fatalf("manifest %+v", m)
+	if m.Protocol != 1 || m.ID != T3PluginID || m.Name != T3PluginName || m.Connection.Kind != "server" || m.Connection.BaseURL != "http://127.0.0.1:49152"+s.t3EndpointPath() {
+		t.Fatal("manifest does not name the T3 endpoint")
 	}
 	if runtime.GOOS != "windows" {
 		if info, _ := os.Stat(dir); info.Mode().Perm() != 0o700 {
 			t.Errorf("plugin folder mode %v: T3 ignores a folder others can write", info.Mode().Perm())
+		}
+		if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatal("manifest is missing or does not have mode 0600")
 		}
 	}
 	entries, _ := os.ReadDir(dir)
@@ -569,7 +625,7 @@ func TestT3Advertise_WritesAndRemovesItsOwnFile(t *testing.T) {
 	}
 
 	// A file another viewer wrote under the same name is not ours to remove.
-	remove, err = t3Advertise(addr, token)
+	remove, err = s.t3Advertise(addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -611,6 +667,7 @@ func TestListenAndServe_AdvertisesT3WhileRunning(t *testing.T) {
 	}
 	s := &Server{Addr: freePort(), T3Addr: freePort(), CacheDir: t.TempDir()}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- s.ListenAndServe(ctx) }()
 
@@ -627,10 +684,17 @@ func TestListenAndServe_AdvertisesT3WhileRunning(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	resp, err := http.Get("http://" + s.T3Addr + T3PluginPath)
+	raw, err := os.ReadFile(file)
 	if err != nil {
-		cancel()
 		t.Fatal(err)
+	}
+	var manifest t3Manifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(manifest.Connection.BaseURL)
+	if err != nil {
+		t.Fatal("probe on the advertised address failed")
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

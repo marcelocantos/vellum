@@ -132,9 +132,10 @@ type Server struct {
 	grantsLoaded bool
 	granted      []servedRoot
 
-	// openMu guards openToken, minted once per process (open_auth.go).
-	openMu    sync.Mutex
-	openToken string
+	// openMu guards the independent credentials for the two listeners.
+	openMu      sync.Mutex
+	openToken   string
+	t3OpenToken string
 }
 
 // Origin returns the http://host:port origin for Addr (no trailing slash).

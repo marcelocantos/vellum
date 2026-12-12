@@ -22,8 +22,8 @@ import (
 // plus folders granted by an authorized open. On the view listener that
 // is a top-level navigation carrying the per-launch secret (open_auth.go).
 // On the T3 listener it is a link request on the WebSocket opened at the
-// advertised URL, which carries the same secret. A browser page's links,
-// images and fetches reach only what is already served.
+// advertised URL, which carries its own per-launch credential. A browser
+// page's links, images and fetches reach only what is already served.
 //
 // Every route that takes a path resolves it (symlinks and "..") and
 // compares the result with the resolved roots, then opens it through

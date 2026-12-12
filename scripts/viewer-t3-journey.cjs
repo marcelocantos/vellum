@@ -23,7 +23,8 @@
 //
 // The gateway here is a stand-in written from that file, not T3 itself:
 // what T3's own clients do with the card (dialog, sheet, hover) is not
-// covered. The plugin socket is spoken to directly, as T3's server does.
+// covered. Discovery checks the generated manifest and probes its endpoint
+// before the journey dials the plugin socket, as T3's server does.
 //
 // Playwright comes from editor/node_modules (`npm ci` there), with Chrome
 // and Playwright's Firefox. The diagram and math checks need mmdc and
@@ -44,10 +45,62 @@ const PLUGIN_POLICY_LIMIT = 4096;
 const REQUEST_LIMIT = 1024 * 1024;
 const RESPONSE_LIMIT = 8 * 1024 * 1024;
 const SURFACE_ID = "link:markdown";
+const PLUGIN_ID = "github.com/marcelocantos/vellum";
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 const failures = [];
 function check(ok, message) {
   if (!ok) failures.push(message);
+}
+
+// normalizeLoopbackBaseUrl in T3's PluginManifests.ts (3030fc5f30).
+function normalizeLoopbackBaseUrl(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  if (
+    url.protocol !== "http:" ||
+    !LOOPBACK_HOSTS.has(url.hostname) ||
+    url.port === "" ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname.length > 256
+  ) {
+    return undefined;
+  }
+  return url;
+}
+
+// The manifest schema and trust checks in PluginManifests.ts, restricted
+// to the Vellum identity and the single instance created by this journey.
+function readPluginEndpoint(file) {
+  const dir = fs.statSync(path.dirname(file));
+  const info = fs.lstatSync(file);
+  if (
+    !dir.isDirectory() || !info.isFile() || info.size > 4096 ||
+    (typeof process.getuid === "function" &&
+      (dir.uid !== process.getuid() || (dir.mode & 0o022) !== 0))
+  ) {
+    throw new Error("T3 would refuse the manifest file");
+  }
+  const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+  const baseUrl = manifest?.connection?.baseUrl;
+  if (
+    !/^github\.com\+marcelocantos\+vellum\+[a-z0-9][a-z0-9._-]{0,31}\.json$/.test(path.basename(file)) ||
+    manifest?.protocol !== 1 || manifest.id !== PLUGIN_ID ||
+    typeof manifest.name !== "string" || manifest.name.length === 0 || manifest.name.length > 128 ||
+    manifest.connection?.kind !== "server" || typeof baseUrl !== "string" || baseUrl.length > 2048
+  ) {
+    throw new Error("T3 would refuse the manifest fields");
+  }
+  const endpoint = normalizeLoopbackBaseUrl(baseUrl);
+  if (!endpoint) throw new Error("T3 would refuse the advertised endpoint");
+  return { endpoint, name: manifest.name };
 }
 
 // pluginRelativePath, as in PluginGatewaySessions.ts.
@@ -121,8 +174,8 @@ window.addEventListener("message", (ev) => {
 </script>`;
 }
 
-async function startGateway(t3Port, legacy) {
-  const upstream = "http://127.0.0.1:" + t3Port;
+async function startGateway(endpoint, legacy) {
+  const upstream = endpoint.origin;
   const server = http.createServer((req, res) => {
     const origin = "http://127.0.0.1:" + server.address().port;
     const root = origin + PREFIX + token + "/";
@@ -192,10 +245,10 @@ async function startGateway(t3Port, legacy) {
     const search = req.url.slice(rawPath.length);
     gatewayLog.push({ method: "WS", path: rawPath, status: 101 });
     if (!pluginRelativePath(rawPath) || !rawPath.startsWith(PREFIX + token + "/")) return socket.destroy();
-    const up = net.connect(t3Port, "127.0.0.1", () => {
+    const up = net.connect(Number(endpoint.port), endpoint.hostname, () => {
       up.write(
         `GET ${rawPath.slice((PREFIX + token).length)}${search} HTTP/1.1\r\n` +
-          `Host: 127.0.0.1:${t3Port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+          `Host: ${endpoint.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
           (legacy ? "" : "x-t3-gateway-features: plugin-policy\r\n") +
           `Sec-WebSocket-Key: ${req.headers["sec-websocket-key"]}\r\nSec-WebSocket-Version: 13\r\n\r\n`
       );
@@ -220,7 +273,10 @@ function pluginRequest(socketURL, frame) {
       ws.close();
       resolve(JSON.parse(String(ev.data)));
     };
-    ws.onerror = () => reject(new Error("plugin socket failed"));
+    ws.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error("plugin socket failed"));
+    };
   });
 }
 
@@ -295,7 +351,6 @@ const png = Buffer.concat([
   fs.mkdirSync(home);
   const env = isolatedEnv({ HOME: home, XDG_DATA_HOME: path.join(home, "data") });
   const t3Port = await freePort();
-  const upstream = "http://127.0.0.1:" + t3Port;
   const server = spawn(
     process.env.VELLUM_BINARY || "./vellum",
     ["serve-view", "--addr", "127.0.0.1:0", "--t3-addr", "127.0.0.1:" + t3Port],
@@ -306,28 +361,30 @@ const png = Buffer.concat([
   let gw;
   let legacyGw;
   try {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const probe = await (await fetch(upstream + "/t3", { headers: { accept: "application/json" } })).json();
-        check(probe.id === "github.com/marcelocantos/vellum" && probe.scopes.join() === "links", "probe: " + JSON.stringify(probe));
-        check(probe.links[0].click === "activate" && probe.links[0].hover === false, "probe link: " + JSON.stringify(probe.links));
-        break;
-      } catch (e) {
-        if (attempt >= 50) throw e;
-        await new Promise((r) => setTimeout(r, 100));
-      }
+    for (let attempt = 0; !fs.existsSync(manifest); attempt++) {
+      if (attempt >= 50) throw new Error("no discovery file while the viewer runs");
+      await new Promise((r) => setTimeout(r, 100));
     }
-    check(fs.existsSync(manifest), "no discovery file while the viewer runs");
-    let pluginSocket;
-    if (fs.existsSync(manifest)) {
-      const m = JSON.parse(fs.readFileSync(manifest, "utf8"));
-      const open = new URL(m.connection.baseUrl).searchParams.get("open");
-      check(m.connection.baseUrl.startsWith(upstream + "/t3?open=") && /^[0-9a-f]{64}$/.test(open || ""), "discovery file must name the authenticated plugin endpoint");
-      pluginSocket = m.connection.baseUrl.replace(/^http/, "ws");
+    const { endpoint, name } = readPluginEndpoint(manifest);
+    if (endpoint.origin !== "http://127.0.0.1:" + t3Port) throw new Error("discovery points outside the isolated listener");
+    check(/^\/t3\/[0-9a-f]{64}$/.test(endpoint.pathname), "discovery must name the authenticated plugin endpoint");
+    const probeResponse = await fetch(endpoint, {
+      headers: { accept: "application/json" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(2000),
+    });
+    if (probeResponse.status !== 200 || !/^application\/json\s*(;|$)/i.test(probeResponse.headers.get("content-type"))) {
+      throw new Error("T3 would refuse the probe response");
     }
-    if (!pluginSocket) throw new Error("no advertised plugin socket");
-    gw = await startGateway(t3Port, false);
-    legacyGw = await startGateway(t3Port, true);
+    const body = await probeResponse.text();
+    if (Buffer.byteLength(body) > 48 * 1024) throw new Error("T3 would refuse an oversized probe response");
+    const probe = JSON.parse(body);
+    if (probe.protocol !== 1 || probe.id !== PLUGIN_ID || probe.name !== name) throw new Error("T3 probe identity mismatch");
+    check(probe.scopes.join() === "links", "probe did not declare links");
+    check(probe.links[0].click === "activate" && probe.links[0].hover === false, "probe did not declare click-only activation");
+    const pluginSocket = endpoint.href.replace(/^http:/, "ws:");
+    gw = await startGateway(endpoint, false);
+    legacyGw = await startGateway(endpoint, true);
     const gateway = "http://127.0.0.1:" + gw.address().port;
     const legacyGateway = "http://127.0.0.1:" + legacyGw.address().port;
     const root = gateway + PREFIX + token + "/";

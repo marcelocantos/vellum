@@ -476,7 +476,8 @@ the view port plus one on macOS and is off elsewhere (--t3-addr or
 VELLUM_T3_ADDR sets it; "off" disables it). While the T3 listener runs,
 the daemon advertises it in $XDG_DATA_HOME/t3code/plugins when that
 variable is an absolute path, otherwise ~/.local/share/t3code/plugins.
-Enable it once in T3 Code under Settings → Plugins.
+Approve the advertised endpoint in T3 Code under Settings → Plugins.
+The endpoint changes when the viewer restarts, so approve it again.
 
 The server serves only folders a Markdown document was opened from
 (vellum view, or a typed URL in the browser that view opened). To serve

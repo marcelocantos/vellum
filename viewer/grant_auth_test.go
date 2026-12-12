@@ -29,13 +29,7 @@ func TestGrant_ForgedFetchMetadataDoesNotAddARoot(t *testing.T) {
 	s := &Server{CacheDir: filepath.Join(dir, "cache")}
 	ts := startTestServer(t, s)
 
-	req, err := http.NewRequest(http.MethodGet, ts.URL+pathURL(doc), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set(secFetchSiteHeader, secFetchSiteNone)
-	req.Header.Set(secFetchModeHeader, secFetchModeNavigate)
-	req.Header.Set(secFetchDestHeader, secFetchDestDocument)
+	req := openNavigation(t, ViewURL(ts.URL, doc))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -216,15 +210,82 @@ func TestGrant_RestartReplacesLaunchToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := &Server{CacheDir: root}
-	current, err := second.ensureOpenToken()
-	if err != nil {
-		t.Fatal(err)
-	}
+	ts := startTestServer(t, second)
 	stored, err := readOpenToken(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored != current || second.openTokenMatches(old) || !second.openTokenMatches(current) {
-		t.Fatal("a restarted viewer must publish a fresh credential and accept only that credential")
+	if stored == old {
+		t.Fatal("restarted viewer published its previous credential")
+	}
+	requireBrowserCredentialRefused(t, second, ts.URL, old)
+}
+
+func TestGrant_T3CredentialDoesNotAuthorizeBrowser(t *testing.T) {
+	s := &Server{}
+	ts := startTestServer(t, s)
+	t3Credential := strings.TrimPrefix(s.t3EndpointPath(), T3PluginPath+"/")
+	requireBrowserCredentialRefused(t, s, ts.URL, t3Credential)
+}
+
+func TestGrant_RebindingHostDoesNotAddARoot(t *testing.T) {
+	s := &Server{}
+	ts := startTestServer(t, s)
+	token, err := readOpenToken(s.CacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := filepath.Join(t.TempDir(), "rebind.md")
+	mustWrite(t, doc, "# Note\n")
+	req := openNavigation(t, ViewURL(ts.URL, doc)+"?"+openQueryKey+"="+token)
+	req.Host = "foreign.example"
+	requireGrantRefused(t, s, doc, req)
+}
+
+func requireBrowserCredentialRefused(t *testing.T, s *Server, origin, token string) {
+	t.Helper()
+	doc := filepath.Join(t.TempDir(), "note.md")
+	mustWrite(t, doc, "# Note\n")
+	base := ViewURL(origin, doc)
+	t.Run("launch URL", func(t *testing.T) {
+		requireGrantRefused(t, s, doc, openNavigation(t, base+"?"+openQueryKey+"="+token))
+	})
+	t.Run("session cookie", func(t *testing.T) {
+		req := openNavigation(t, base)
+		req.AddCookie(&http.Cookie{Name: openCookieName, Value: token})
+		requireGrantRefused(t, s, doc, req)
+	})
+}
+
+func openNavigation(t *testing.T, u string) *http.Request {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, u, nil)
+	if err != nil {
+		t.Fatal("could not build navigation request")
+	}
+	req.Header.Set(secFetchSiteHeader, secFetchSiteNone)
+	req.Header.Set(secFetchModeHeader, secFetchModeNavigate)
+	req.Header.Set(secFetchDestHeader, secFetchDestDocument)
+	return req
+}
+
+func requireGrantRefused(t *testing.T, s *Server, doc string, req *http.Request) {
+	t.Helper()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal("navigation failed before receiving a response")
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("navigation: status %d, want 403", resp.StatusCode)
+	}
+	if s.checkServed(doc) == nil {
+		t.Error("navigation added a served root")
+	}
+	if _, err := os.Stat(filepath.Join(s.CacheDir, rootsFileName)); !os.IsNotExist(err) {
+		t.Error("navigation left a roots file")
 	}
 }

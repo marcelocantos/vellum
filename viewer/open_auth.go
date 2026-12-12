@@ -16,13 +16,10 @@ import (
 	"strings"
 )
 
-// A folder grant needs a secret this process minted at startup and shared
-// only with the browser or T3 client it launched. The secret is a file of
-// mode 0600 in the cache directory, so vellum view (another process) can
-// put it on the URL it opens, and the T3 discovery file can put it on the
-// plugin URL T3 dials. Fetch metadata stays necessary on the view listener
-// — it is what a top-level navigation looks like — but it is not sufficient:
-// any local HTTP client can send it.
+// The browser's open credential lives in a mode-0600 cache file that
+// vellum view reads before opening a document. A browser navigation must
+// supply the credential as well as the expected Fetch Metadata headers.
+// The T3 listener uses its own credential (t3EndpointPath).
 const (
 	// openQueryKey is the URL query that carries the secret. The viewer
 	// redirects it away after checking, so it does not stay in the bar,
@@ -47,11 +44,7 @@ func (s *Server) ensureOpenToken() (string, error) {
 	if s.openToken != "" {
 		return s.openToken, nil
 	}
-	var buf [openTokenBytes]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return "", err
-	}
-	token := hex.EncodeToString(buf[:])
+	token := newOpenToken()
 	root, err := s.cacheRoot()
 	if err != nil {
 		return "", err
@@ -61,6 +54,12 @@ func (s *Server) ensureOpenToken() (string, error) {
 	}
 	s.openToken = token
 	return token, nil
+}
+
+func newOpenToken() string {
+	var buf [openTokenBytes]byte
+	rand.Read(buf[:])
+	return hex.EncodeToString(buf[:])
 }
 
 // Publish private contents without following or inheriting permissions

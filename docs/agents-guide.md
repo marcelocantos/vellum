@@ -459,14 +459,16 @@ already work with files and `convert`.
   **Vellum** in T3's Settings → Plugins, a Markdown file link clicked at
   this machine opens in the browser (the view listener), and one clicked
   on any other T3 client opens as a card showing the document, with edit
-  and save. That listener has `/t3` (T3's probe and protocol socket),
+  and save. That listener has `/t3/<credential>` (T3's probe and protocol socket),
   `/d/<token>` (a document, token = base64url of its path), `/f/<token>`
   (a raster image, or an SVG file when the request carries
   `X-T3-Gateway-Features: plugin-policy`) and the watch, task-toggle,
   edit, fragment and editor
-  routes; nothing else. A request to it never grants a folder. A link
-  request grants one only on the WebSocket opened at the advertised URL,
-  which carries the viewer's per-launch secret.
+  routes. Only a link request on the WebSocket opened at the advertised
+  URL can grant a folder on this listener. The private manifest carries a
+  separate T3 credential that changes when the viewer restarts. T3
+  remembers approval by endpoint URL, so approve the new endpoint in
+  Settings → Plugins after a restart.
   Every route except `/healthz` refuses a Host that is not loopback or
   `localhost`, and a foreign Origin. A cross-site request is served only
   when it is a top-level `GET` navigation (a link followed from another
