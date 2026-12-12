@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package skipcensus checks skip events from go test -json. Go emits Skip
-// messages as ordinary log output, so the pasteboard helper sets an
-// attribute on the test before skipping.
+// messages as ordinary log output, so exempt tests set an attribute
+// before skipping.
 package skipcensus
 
 import (
@@ -15,7 +15,15 @@ import (
 // ReasonAttribute names the test attribute carrying the skip reason category.
 const ReasonAttribute = "vellum-skip-reason"
 
-// BadSkip identifies a test that skipped without the pasteboard reason.
+// DevSigningIdentityUnavailable names the reason for skipping the Developer ID check.
+const DevSigningIdentityUnavailable = "dev-signing-identity-unavailable"
+
+var devSigningTest = BadSkip{
+	Package: "github.com/marcelocantos/vellum/scripts",
+	Name:    "TestConsecutiveDevBuildsShareDesignatedRequirement/signed",
+}
+
+// BadSkip identifies a test that skipped without an allowed reason.
 type BadSkip struct {
 	Package string
 	Name    string
@@ -27,16 +35,17 @@ func (b BadSkip) String() string {
 
 // Result is the census of a go test -json stream.
 type Result struct {
-	Skipped int
-	Exempt  int
-	Bad     []BadSkip
+	Skipped          int
+	Exempt           int
+	DevSigningExempt int
+	Bad              []BadSkip
 }
 
 // Check matches each test skip to a reason attribute in the same package
 // and test. A package-level skip for a package with no tests does not count.
 func Check(r io.Reader) (Result, error) {
 	dec := json.NewDecoder(r)
-	pasteboard := map[BadSkip]bool{}
+	reasons := map[BadSkip]string{}
 	var res Result
 	var sawPackageResult bool
 	for {
@@ -64,18 +73,21 @@ func Check(r io.Reader) (Result, error) {
 		switch event.Action {
 		case "attr":
 			if event.Key == ReasonAttribute {
-				pasteboard[test] = event.Value == "pasteboard"
+				reasons[test] = event.Value
 			}
 		case "skip":
 			res.Skipped++
-			if pasteboard[test] {
+			switch {
+			case reasons[test] == "pasteboard":
 				res.Exempt++
-			} else {
+			case test == devSigningTest && reasons[test] == DevSigningIdentityUnavailable:
+				res.DevSigningExempt++
+			default:
 				res.Bad = append(res.Bad, test)
 			}
-			delete(pasteboard, test)
+			delete(reasons, test)
 		case "pass", "fail":
-			delete(pasteboard, test)
+			delete(reasons, test)
 		}
 	}
 	if !sawPackageResult {

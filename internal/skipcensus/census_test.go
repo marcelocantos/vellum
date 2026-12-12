@@ -112,6 +112,24 @@ func TestCheck_InterleavedPackages(t *testing.T) {
 	}
 }
 
+func TestCheck_DevSigningExemptionIsScoped(t *testing.T) {
+	const test = "TestConsecutiveDevBuildsShareDesignatedRequirement/signed"
+	const log = `{"Action":"attr","Package":"github.com/marcelocantos/vellum/scripts","Test":"` + test + `","Key":"` + ReasonAttribute + `","Value":"` + DevSigningIdentityUnavailable + `"}
+{"Action":"attr","Package":"other","Test":"` + test + `","Key":"` + ReasonAttribute + `","Value":"` + DevSigningIdentityUnavailable + `"}
+{"Action":"skip","Package":"github.com/marcelocantos/vellum/scripts","Test":"` + test + `"}
+{"Action":"skip","Package":"other","Test":"` + test + `"}
+{"Action":"pass","Package":"github.com/marcelocantos/vellum/scripts"}
+{"Action":"pass","Package":"other"}`
+	res, err := Check(strings.NewReader(log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Result{Skipped: 2, DevSigningExempt: 1, Bad: []BadSkip{{"other", test}}}
+	if !reflect.DeepEqual(res, want) {
+		t.Fatalf("census = %+v, want %+v", res, want)
+	}
+}
+
 func TestCheck_RejectsVerboseLog(t *testing.T) {
 	out := goTestProbe(t, "-v", "-run", "^Test_pasteboard_named$", ".")
 	if _, err := Check(strings.NewReader(out)); err == nil {

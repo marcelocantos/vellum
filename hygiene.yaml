@@ -71,7 +71,8 @@ items:
     dim: correctness
     desc: >-
       The macOS skip census under VELLUM_REQUIRE_DEPS=1 requires zero skips
-      except those whose test recorded the pasteboard reason attribute.
+      except attributed pasteboard skips and the named Developer ID subtest
+      when its signing identity is unavailable.
       The census matches go test -json events by package and test.
     state: enforced
     cadence: continuous

@@ -55,9 +55,8 @@ $binary: $gosrc go.mod go.sum
 !test: deps-present
     $runner $withcc env VELLUM_REQUIRE_DEPS=1 $go test ./... -count=1 -race
 
-# Require zero skips except for a headless pasteboard. The pasteboard
-# helper records the reason as a test attribute. The census matches it
-# to a skip event for the same package and test in go test -json output.
+# Require a recognized reason attribute for every skip. The census
+# matches attributes to skip events by package and test in go test -json.
 !skip-census:
     $runner $withcc sh -c 'out=$$(VELLUM_REQUIRE_DEPS=1 $go test ./... -count=1 -race -json) || { printf "%s\n" "$$out" >&2; exit 1; }; \
         printf "%s\n" "$$out" | $go run ./internal/skipcensus/cmd'

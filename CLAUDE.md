@@ -63,10 +63,10 @@ inside its private home, so any advertisement stays inside that run.
 `cv gate` is the definition of green — gofmt, vet, the suite with
 `VELLUM_REQUIRE_DEPS=1`, a skip census, the CLI contract, the Windows
 VM suite, and the browser journeys. The macOS
-census uses `go test -json` events for the entire suite. A skip is
-allowed when the pasteboard helper recorded the `vellum-skip-reason`
-attribute with value `pasteboard` for that package and test. All other
-test skips fail the census.
+census uses `go test -json` events for the entire suite. It permits attributed
+pasteboard skips and the `signed` subtest of
+`TestConsecutiveDevBuildsShareDesignatedRequirement` when the configured
+Developer ID is unavailable. The ad-hoc and launcher fallback tests still run.
 The gate runs locally on Colossus (macOS); there is no
 GitHub Actions. `cv gate` is the only oracle, so there is no remote
 build to reproduce: a red gate is the failure, one command away.
@@ -146,10 +146,18 @@ Dev and release run side by side as LaunchAgents: `vellum-view`
 (127.0.0.1:18742, `launchd/install.sh`) runs `launchd/run-view.sh`, which
 prefers the checkout's `./vellum` build; `vellum-view-release` serves the
 Homebrew binary. Before running the checkout's build, `run-view.sh`
-signs it with the release's Developer ID as `com.marcelocantos.vellum.dev`
-(🎯T86). The linker's ad-hoc signature makes every rebuild a new app to
-macOS privacy controls, and an unanswered Removable Volumes prompt holds
-every process's access to that volume, so do not bypass the script by
+attempts to sign it as `com.marcelocantos.vellum.dev` (🎯T86). Configure
+`VELLUM_DEV_SIGN_IDENTITY` in the LaunchAgent's environment with the full
+name of an existing Developer ID Application identity, or leave it unset
+to start the viewer as built. A configured key must already be available
+to `codesign`. Configured signing requires `gtimeout` from Homebrew
+`coreutils`. Each unattended `codesign` or `security` call gets up to
+`VELLUM_DEV_SIGN_TIMEOUT` seconds (15 when unset). On timeout the script
+terminates that call's process group. A timeout or denial leaves the
+binary as built and logs one line. Keychain access settings are unchanged.
+The linker's ad-hoc signature makes every rebuild a new
+app to macOS privacy controls, and an unanswered Removable Volumes prompt
+holds every process's access to that volume, so do not bypass the script by
 running `./vellum serve-view` under the LaunchAgent another way. Restart with
 `launchctl kickstart -k gui/$(id -u)/com.marcelocantos.<program>`, check
 with `launchctl print gui/$(id -u)/com.marcelocantos.<program>` (or
