@@ -441,8 +441,9 @@ func cacheName(absPath string, ext string) string {
 // image file from anywhere on disk; v7: each SVG diagram has its own id
 // (convert's mermaidSVGID), and a v6 shell names fragments that were
 // rendered with the shared one; v8: a document's inline SVG is kept, and
-// a v7 page has it removed).
-const stampFormat = "v8"
+// a v7 page has it removed; v9: image fit hints survive sanitisation and
+// the document's inline SVG has no viewer-owned markers).
+const stampFormat = "v9"
 
 func stampPath(cachePath string) string {
 	return cachePath + ".stamp"

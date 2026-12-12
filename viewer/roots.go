@@ -269,6 +269,10 @@ func (s *Server) checkServed(p string) error {
 // the path itself, so a component swapped for a symlink after confine
 // cannot lead outside the root.
 func (s *Server) openServed(p string) (*os.File, error) {
+	return s.openServedFile(p, os.O_RDONLY)
+}
+
+func (s *Server) openServedFile(p string, flags int) (*os.File, error) {
 	dir, rel, err := s.confine(p)
 	if err != nil {
 		return nil, err
@@ -281,7 +285,7 @@ func (s *Server) openServed(p string) (*os.File, error) {
 		return nil, err
 	}
 	defer root.Close()
-	f, err := root.Open(rel)
+	f, err := root.OpenFile(rel, flags, 0)
 	if err != nil {
 		return nil, s.servedError(p, err)
 	}

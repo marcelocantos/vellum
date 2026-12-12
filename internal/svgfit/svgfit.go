@@ -83,6 +83,21 @@ func (f Fit) GrowEm() float64 {
 	return f.Width * math.Min(SmallPrintEm/f.Small, TypicalEm/f.Typical)
 }
 
+// GrowEmAtMost is GrowEm capped at scale times the natural width. scale
+// is a ratio of CSS pixels (2 means twice as wide). A non-positive scale
+// or a drawing with no text leaves GrowEm unchanged.
+func (f Fit) GrowEmAtMost(scale float64) float64 {
+	em := f.GrowEm()
+	if em <= 0 || !(scale > 0) || !(f.Width > 0) {
+		return em
+	}
+	capEm := f.Width * scale / rootFontPx
+	if em > capEm {
+		return capEm
+	}
+	return em
+}
+
 // Measure reads svg's natural size and text sizes. ok is false when it
 // has no usable viewBox: such a drawing does not scale with its box.
 func Measure(svg []byte) (fit Fit, ok bool) {
@@ -170,14 +185,17 @@ type elem struct {
 	classes []string
 }
 
-type sample struct {
-	size   float64
-	weight int
+// Sample is one run of text: Size is its height in CSS pixels and Weight
+// is how many characters it contributes. TextSizes uses it for the small
+// print and the median.
+type Sample struct {
+	Size   float64
+	Weight int
 }
 
 type walker struct {
 	rules   []fontRule
-	samples []sample
+	samples []Sample
 }
 
 // notDrawn are elements whose text content is never drawn where it is
@@ -225,7 +243,7 @@ func (w *walker) walk(n *html.Node, st state) {
 			}
 			size := st.font * st.scale
 			if chars > 0 && size > 0 && !math.IsInf(size, 0) {
-				w.samples = append(w.samples, sample{size, chars})
+				w.samples = append(w.samples, Sample{Size: size, Weight: chars})
 			}
 		}
 	}
@@ -266,26 +284,36 @@ func (w *walker) fontSize(n *html.Node, st state) float64 {
 	return st.font
 }
 
-// sizes returns the small print and the typical size: the sizes below
-// which smallPrintShare and typicalShare of the characters fall.
+// sizes returns the small print and the typical size.
 func (w *walker) sizes() (small, typical float64) {
-	if len(w.samples) == 0 {
+	return TextSizes(w.samples)
+}
+
+// TextSizes returns the small print and the typical size: the sizes below
+// which smallPrintShare and typicalShare of the characters fall. Both are
+// 0 when samples is empty. The slice is not reordered.
+func TextSizes(samples []Sample) (small, typical float64) {
+	if len(samples) == 0 {
 		return 0, 0
 	}
-	sort.Slice(w.samples, func(i, j int) bool { return w.samples[i].size < w.samples[j].size })
+	ordered := append([]Sample(nil), samples...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Size < ordered[j].Size })
 	total := 0
-	for _, s := range w.samples {
-		total += s.weight
+	for _, s := range ordered {
+		total += s.Weight
+	}
+	if total == 0 {
+		return 0, 0
 	}
 	at := func(share float64) float64 {
 		seen := 0
-		for _, s := range w.samples {
-			seen += s.weight
+		for _, s := range ordered {
+			seen += s.Weight
 			if float64(seen) > share*float64(total) {
-				return s.size
+				return s.Size
 			}
 		}
-		return w.samples[len(w.samples)-1].size
+		return ordered[len(ordered)-1].Size
 	}
 	return at(smallPrintShare), at(typicalShare)
 }

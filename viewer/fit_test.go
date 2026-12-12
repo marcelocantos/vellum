@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/marcelocantos/vellum/internal/rasterfit"
 )
 
 // A 300px drawing with 10px text: growth stops when that text reaches
@@ -75,7 +77,7 @@ func TestFitFigures(t *testing.T) {
 		{"a linked image beside text", `<p><a href="x"><img src="small.svg"> Home</a></p>`, ""},
 		{"sized by the author", `<p><img src="small.svg" width="100"></p>`, ""},
 		{"sized by a style", `<p><img src="small.svg" style="width: 50%"></p>`, ""},
-		{"not an SVG", `<p><img src="pic.png"></p>`, ""},
+		{"a raster, measured after paint where OCR exists", `<p><img src="pic.png"></p>`, ""},
 		{"no viewBox", `<p><img src="fixed.svg"></p>`, ""},
 		{"from the web, measured later", `<p><img src="https://example.com/small.svg"></p>`,
 			`<p data-vellum-figure-pending=""><img src="https://example.com/small.svg" data-vellum-fit-pending=""></p>`},
@@ -119,6 +121,9 @@ func TestFitFigures(t *testing.T) {
 		want := c.want
 		if want == "" {
 			want = c.in
+		}
+		if c.name == "a raster, measured after paint where OCR exists" && rasterfit.Available() {
+			want = `<p data-vellum-figure-pending=""><img src="pic.png" data-vellum-fit-pending="" data-vellum-raster-fit-pending="1"></p>`
 		}
 		if got := s.fitFigures(c.in, md, false); got != want {
 			t.Errorf("%s:\n got %s\nwant %s", c.name, got, want)

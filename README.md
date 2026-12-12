@@ -599,6 +599,16 @@ The text sizes are read on the server, without a browser, from
 transforms and the `viewBox` scale applied. A size it cannot read (one
 set by a pseudo-class rule or `calc()`) is skipped.
 
+On macOS the viewer also reads local PNG, JPEG and WebP figures with
+Vision after the page has rendered. The same reading-size rule applies,
+with a maximum of twice the image's CSS width. A name such as
+`diagram@2x.png` declares the image's density. Images without recognized
+text and images with a `width` or `height` attribute keep their usual
+sizing. Windows keeps its usual raster sizing.
+
+Raster OCR applies to the interactive viewer. PDF, RTF, HTML export and
+rich clipboard conversion keep their existing image sizing.
+
 ## Markdown feature support
 
 - GitHub-Flavoured Markdown: tables, task lists, strikethrough, autolinks.

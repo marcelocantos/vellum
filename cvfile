@@ -86,6 +86,7 @@ $binary: $gosrc go.mod go.sum
     $runner make test-table-headers
     $runner make test-table-layout
     $runner make test-svg-fit
+    $runner make test-raster-fit
     $runner make test-chrome
     $runner make test-viewer-security
     $runner make test-t3

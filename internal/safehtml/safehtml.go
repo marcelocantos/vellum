@@ -25,11 +25,15 @@ package safehtml
 
 import (
 	"bytes"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
+
+	"github.com/marcelocantos/vellum/internal/rasterfit"
 )
 
 // dropWithContent are elements removed together with everything inside
@@ -79,8 +83,12 @@ var globalAttrs = map[string]bool{
 }
 
 var elementAttrs = map[atom.Atom]map[string]bool{
-	atom.A:          {"href": true, "name": true, "hreflang": true},
-	atom.Img:        {"src": true, "alt": true, "width": true, "height": true},
+	atom.A: {"href": true, "name": true, "hreflang": true},
+	atom.Img: {
+		"src": true, "alt": true, "width": true, "height": true,
+		// NoteImage replaces any document-supplied values before cleanAttrs.
+		rasterfit.DensityAttr: true, rasterfit.AuthorSizedAttr: true,
+	},
 	atom.Ol:         {"start": true, "type": true, "reversed": true},
 	atom.Ul:         {"type": true},
 	atom.Li:         {"value": true},
@@ -196,6 +204,10 @@ func cleanDocumentNode(n *html.Node, proof string) []*html.Node {
 			})
 		}
 	}
+	// Capture the hints before cleanAttrs drops srcset and sizing styles.
+	if n.DataAtom == atom.Img {
+		rasterfit.NoteImage(n)
+	}
 	n.Attr = cleanAttrs(n.DataAtom, n.Attr)
 	for _, c := range children {
 		n.AppendChild(c)
@@ -250,6 +262,17 @@ func cleanAttrs(el atom.Atom, attrs []html.Attribute) []html.Attribute {
 			if a.Val == "" {
 				continue
 			}
+		case rasterfit.DensityAttr:
+			d, err := strconv.ParseFloat(strings.TrimSpace(a.Val), 64)
+			if err != nil || math.IsNaN(d) || math.IsInf(d, 0) || d < 1 || d > 8 {
+				continue
+			}
+			a.Val = strconv.FormatFloat(d, 'f', -1, 64)
+		case rasterfit.AuthorSizedAttr:
+			if strings.TrimSpace(a.Val) != "" {
+				continue
+			}
+			a.Val = ""
 		case "class":
 			a.Val = cleanClass(a.Val)
 			if a.Val == "" {
@@ -448,7 +471,8 @@ func cleanSVGNode(n *html.Node) []*html.Node {
 	out := n.Attr[:0]
 	for _, a := range n.Attr {
 		key := strings.ToLower(a.Key)
-		if strings.HasPrefix(key, "on") || svgDropAttrs[key] {
+		// Inline drawings and their HTML labels cannot claim viewer markers.
+		if strings.HasPrefix(key, "on") || strings.HasPrefix(key, "data-vellum-") || svgDropAttrs[key] {
 			continue
 		}
 		if renderedURLAttrs[key] && !safeURL(a.Val, linkSchemes, true) {

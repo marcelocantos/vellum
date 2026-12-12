@@ -2138,29 +2138,43 @@
     if (zoomLevel) zoomLevel.textContent = Math.round(lb.scale * 100) + "%";
   }
 
-  // A remote image that may be an SVG stands alone but is not measured
-  // yet (fit_remote.go): the viewer fetches it now, not before the page.
-  // One it can measure becomes a figure; one it cannot (the browser may
-  // reach what the viewer does not) stays as it is.
-  if (article) {
-    article.querySelectorAll("img[data-vellum-fit-pending]").forEach(function (img) {
+  // A figure the server can measure becomes a figure; a failed request
+  // leaves it at its initial size.
+  async function fitImage(img) {
+    const block = img.closest("[data-vellum-figure-pending]");
+    try {
       const src = img.getAttribute("src") || "";
-      fetch(actionURL("svg-fit") + "&src=" + encodeURIComponent(src))
-        .then(function (resp) {
-          return resp.status === 200 ? resp.json() : null;
-        })
-        .then(function (fit) {
-          img.removeAttribute("data-vellum-fit-pending");
-          if (!fit || !(fit.natural > 0)) return;
-          img.style.setProperty("--vellum-svg-natural", fit.natural + "px");
-          img.style.setProperty("--vellum-svg-ems", String(fit.ems));
-          const block = img.closest("[data-vellum-figure-pending]");
-          if (block) {
-            block.removeAttribute("data-vellum-figure-pending");
-            block.setAttribute("data-vellum-figure", "");
-          }
-        })
-        .catch(function () {});
+      const density = img.getAttribute("data-vellum-raster-fit-pending");
+      let url = actionURL("svg-fit") + "&src=" + encodeURIComponent(src);
+      if (density) url += "&density=" + encodeURIComponent(density);
+      const resp = await fetch(url);
+      if (resp.status !== 200) return;
+      const fit = await resp.json();
+      if (!fit || !(fit.natural > 0)) return;
+      img.style.setProperty("--vellum-svg-natural", fit.natural + "px");
+      img.style.setProperty("--vellum-svg-ems", String(fit.ems));
+      if (block) block.setAttribute("data-vellum-figure", "");
+    } catch {
+      // A network or JSON error also leaves the original sizing in place.
+    } finally {
+      img.removeAttribute("data-vellum-fit-pending");
+      img.removeAttribute("data-vellum-raster-fit-pending");
+      if (block) block.removeAttribute("data-vellum-figure-pending");
+    }
+  }
+
+  if (article) {
+    const rasters = [];
+    article.querySelectorAll("img[data-vellum-fit-pending]").forEach(function (img) {
+      if (img.hasAttribute("data-vellum-raster-fit-pending")) rasters.push(img);
+      else fitImage(img);
+    });
+    // Give the browser a frame to render before requesting OCR. Each
+    // page keeps just one OCR request in flight.
+    if (rasters.length) requestAnimationFrame(function () {
+      requestAnimationFrame(async function () {
+        for (const img of rasters) await fitImage(img);
+      });
     });
   }
 

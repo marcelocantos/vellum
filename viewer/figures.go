@@ -16,16 +16,19 @@ import (
 
 	"golang.org/x/net/html"
 
+	"github.com/marcelocantos/vellum/internal/rasterfit"
 	"github.com/marcelocantos/vellum/internal/svgfit"
 )
 
-// A figure is an SVG that stands alone on the page: a document's own
-// <svg> or an SVG image, with nothing but whitespace beside it in its
-// block, perhaps inside a link or <picture>. fitFigures finds them on
-// the rendered page and writes the sizing properties (fit.go) on each,
-// marking the block that holds it so chrome.css can let it leave the
-// reading column. An SVG in a sentence keeps its size, as does one its
-// author sized.
+// A figure is a drawing that stands alone on the page: a document's own
+// <svg>, an SVG image, or a PNG, JPEG or WebP, with nothing but
+// whitespace beside it in its block, perhaps inside a link or <picture>.
+// fitFigures finds them on the rendered page and writes the sizing
+// properties (fit.go) on each, marking the block that holds it so
+// chrome.css can let it leave the reading column. One in a sentence
+// keeps its size, as does one its author sized. A raster whose text is
+// not yet measured is marked pending (raster.go) so the page does not
+// wait on OCR.
 const (
 	// figurePendingAttr marks a figure whose remote image is not yet
 	// measured. chrome.js asks ChromeSVGFitPath for it once the page is
@@ -100,7 +103,9 @@ var skipClasses = []string{"mermaid", "katex", "vellum-"}
 type figure struct {
 	start, tagEnd, end int // the image tag, or the <svg> element
 	fit                svgfit.Fit
-	pending            bool // a remote image, measured later
+	pending            bool // measured after the page is sent
+	rasterPath         string
+	rasterDensity      float64
 	// wraps are the start tags of the inline elements around it, and
 	// outer/outerEnd the span of the outermost.
 	wraps           [][2]int
@@ -124,15 +129,68 @@ type pageEdit struct {
 	text    string
 }
 
-// fitFigures sizes each SVG that stands alone on the page rendered from
-// sourcePath. It runs before any pass that rewrites image URLs, as it
-// reads them as written. embedded pages (T3 Code) get no pending remote
-// figures: nothing there asks for them.
+// fitFigures marks standalone figures before the page rewrites their URLs.
 func (s *Server) fitFigures(page, sourcePath string, embedded bool) string {
-	dir := filepath.Dir(sourcePath)
+	var edits []pageEdit
+	s.walkFigures(page, filepath.Dir(sourcePath), embedded, false, func(f *figure, block *openElement) {
+		if f.pending {
+			tag := addAttr(page[f.start:f.tagEnd], fitPendingAttr, "")
+			if f.rasterPath != "" {
+				density := strconv.FormatFloat(f.rasterDensity, 'f', -1, 64)
+				tag = addAttr(tag, rasterPendingAttr, density)
+			}
+			edits = append(edits, pageEdit{f.start, f.tagEnd, tag})
+		} else {
+			edits = append(edits, pageEdit{f.start, f.tagEnd, addStyle(page[f.start:f.tagEnd], fitStyle(f.fit))})
+		}
+		for _, w := range f.wraps {
+			edits = append(edits, pageEdit{w[0], w[1], addAttr(page[w[0]:w[1]], fitWrapAttr, "")})
+		}
+		attr := figureAttr
+		if f.pending {
+			attr = figurePendingAttr
+		}
+		if block != nil {
+			edits = append(edits, pageEdit{block.start, block.tagEnd, addAttr(page[block.start:block.tagEnd], attr, "")})
+			return
+		}
+		open := figureWrapOpen
+		if f.pending {
+			open = `<div ` + figurePendingAttr + `="">`
+		}
+		edits = append(edits, pageEdit{f.outer, f.outer, open}, pageEdit{f.outerEnd, f.outerEnd, figureWrapClose})
+	})
+	if len(edits) == 0 {
+		return page
+	}
+	// From the end, so earlier offsets hold; at one offset, the tag
+	// before the wrapper opened in front of it.
+	sort.SliceStable(edits, func(i, j int) bool {
+		if edits[i].at != edits[j].at {
+			return edits[i].at > edits[j].at
+		}
+		return edits[i].end > edits[j].end
+	})
+	var b strings.Builder
+	b.Grow(len(page) + 64*len(edits))
+	tail := page
+	var parts []string
+	for _, e := range edits {
+		parts = append(parts, tail[e.end:], e.text)
+		tail = tail[:e.at]
+	}
+	b.WriteString(tail)
+	for i := len(parts) - 1; i >= 0; i-- {
+		b.WriteString(parts[i])
+	}
+	return b.String()
+}
+
+// walkFigures shares the standalone and author-size rules with the OCR route.
+// The OCR route only needs raster candidates and does no SVG measurement.
+func (s *Server) walkFigures(page, dir string, embedded, rasterOnly bool, visit func(*figure, *openElement)) {
 	z := html.NewTokenizer(strings.NewReader(page))
 	var stack []*openElement
-	var edits []pageEdit
 	pos := 0
 	top := func() *openElement {
 		if len(stack) == 0 {
@@ -151,28 +209,15 @@ func (s *Server) fitFigures(page, sourcePath string, embedded bool) string {
 			t.fig = f
 		}
 	}
+	rasterCount := 0
 	mark := func(f *figure, block *openElement) {
-		if f.pending {
-			edits = append(edits, pageEdit{f.start, f.tagEnd, addAttr(page[f.start:f.tagEnd], fitPendingAttr)})
-		} else {
-			edits = append(edits, pageEdit{f.start, f.tagEnd, addStyle(page[f.start:f.tagEnd], fitStyle(f.fit))})
+		if f.rasterPath != "" {
+			if rasterCount >= maxRasterFigures {
+				return
+			}
+			rasterCount++
 		}
-		for _, w := range f.wraps {
-			edits = append(edits, pageEdit{w[0], w[1], addAttr(page[w[0]:w[1]], fitWrapAttr)})
-		}
-		attr := figureAttr
-		if f.pending {
-			attr = figurePendingAttr
-		}
-		if block != nil {
-			edits = append(edits, pageEdit{block.start, block.tagEnd, addAttr(page[block.start:block.tagEnd], attr)})
-			return
-		}
-		open := figureWrapOpen
-		if f.pending {
-			open = `<div ` + figurePendingAttr + `="">`
-		}
-		edits = append(edits, pageEdit{f.outer, f.outer, open}, pageEdit{f.outerEnd, f.outerEnd, figureWrapClose})
+		visit(f, block)
 	}
 	// finishRun ends the inline content an element has so far: a figure
 	// alone in it stands among blocks, in a block of its own.
@@ -247,7 +292,7 @@ func (s *Server) fitFigures(page, sourcePath string, embedded bool) string {
 					end = skipElement(z, tag, &pos)
 				}
 				var f *figure
-				if tag == "svg" && !skip && tt == html.StartTagToken {
+				if tag == "svg" && !skip && !rasterOnly && tt == html.StartTagToken {
 					f = s.inlineFigure(page[start:end], attrs)
 				}
 				if f != nil {
@@ -258,7 +303,7 @@ func (s *Server) fitFigures(page, sourcePath string, embedded bool) string {
 			case tag == "img":
 				var f *figure
 				if !skip {
-					f = s.imageFigure(attrs, dir, embedded)
+					f = s.imageFigure(attrs, dir, embedded, rasterOnly)
 				}
 				if f != nil {
 					f.start, f.tagEnd, f.end = start, pos, pos
@@ -293,30 +338,6 @@ func (s *Server) fitFigures(page, sourcePath string, embedded bool) string {
 			}
 		}
 	}
-	if len(edits) == 0 {
-		return page
-	}
-	// From the end, so earlier offsets hold; at one offset, the tag
-	// before the wrapper opened in front of it.
-	sort.SliceStable(edits, func(i, j int) bool {
-		if edits[i].at != edits[j].at {
-			return edits[i].at > edits[j].at
-		}
-		return edits[i].end > edits[j].end
-	})
-	var b strings.Builder
-	b.Grow(len(page) + 64*len(edits))
-	tail := page
-	var parts []string
-	for _, e := range edits {
-		parts = append(parts, tail[e.end:], e.text)
-		tail = tail[:e.at]
-	}
-	b.WriteString(tail)
-	for i := len(parts) - 1; i >= 0; i-- {
-		b.WriteString(parts[i])
-	}
-	return b.String()
 }
 
 // skipElement reads up to the end of the tag element just opened and
@@ -365,47 +386,9 @@ func isVoid(tag string) bool {
 }
 
 // authorSized reports whether a style gives the element a size.
-//
-// A declaration that only keeps the drawing inside its container does not
-// count: max-width of 100% or more (or none), and width or height auto.
-// "max-width: 100%; height: auto" is the usual responsive-image idiom, and
-// a page exported with it still wants the drawing grown to reading size.
-// Anything marked !important counts, since the viewer cannot override it.
-func authorSized(style string) bool {
-	for _, d := range strings.Split(style, ";") {
-		k, v, ok := strings.Cut(d, ":")
-		if !ok {
-			continue
-		}
-		k = strings.ToLower(strings.TrimSpace(k))
-		v = strings.ToLower(strings.TrimSpace(v))
-		switch k {
-		case "width", "height":
-			if v != "auto" {
-				return true
-			}
-		case "max-width":
-			if !containerBound(v) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// containerBound reports whether a max-width value at most holds a drawing
-// to its container: none, or a percentage of 100 or more.
-func containerBound(v string) bool {
-	if v == "none" {
-		return true
-	}
-	pct, ok := strings.CutSuffix(v, "%")
-	if !ok {
-		return false
-	}
-	n, err := strconv.ParseFloat(strings.TrimSpace(pct), 64)
-	return err == nil && n >= 100
-}
+// See rasterfit.StyleSized. The same rule is recorded as
+// data-vellum-author-sized before the sanitiser drops the style.
+func authorSized(style string) bool { return rasterfit.StyleSized(style) }
 
 // inlineFigure measures a document's own <svg> element.
 func (s *Server) inlineFigure(markup string, attrs map[string]string) *figure {
@@ -422,11 +405,18 @@ func (s *Server) inlineFigure(markup string, attrs map[string]string) *figure {
 // imageFigure measures an SVG image: a file in a served folder, a data:
 // URL, or a remote image the viewer has measured. A remote image it has
 // not is pending; one that is certainly not an SVG is nil.
-func (s *Server) imageFigure(attrs map[string]string, dir string, embedded bool) *figure {
+func (s *Server) imageFigure(attrs map[string]string, dir string, embedded, rasterOnly bool) *figure {
 	src := strings.TrimSpace(attrs["src"])
 	_, hasW := attrs["width"]
 	_, hasH := attrs["height"]
-	if src == "" || hasW || hasH || authorSized(attrs["style"]) {
+	_, notedSize := attrs[rasterfit.AuthorSizedAttr]
+	if src == "" || hasW || hasH || notedSize || authorSized(attrs["style"]) {
+		return nil
+	}
+	if rasterfit.IsRaster(src) {
+		return s.rasterFigure(attrs, dir)
+	}
+	if rasterOnly {
 		return nil
 	}
 	if strings.HasPrefix(strings.ToLower(src), svgDataPrefix) {
@@ -506,12 +496,12 @@ func remoteImageURL(src string) (string, bool) {
 	return u.String(), true
 }
 
-// addAttr adds an empty attribute to a start tag.
-func addAttr(tag, name string) string {
+// addAttr adds an attribute to a start tag.
+func addAttr(tag, name, value string) string {
 	end := strings.TrimSuffix(tag, ">")
 	slash := strings.HasSuffix(end, "/")
 	end = strings.TrimRight(strings.TrimSuffix(end, "/"), " ")
-	out := end + " " + name + `=""`
+	out := end + " " + name + `="` + html.EscapeString(value) + `"`
 	if slash {
 		return out + "/>"
 	}

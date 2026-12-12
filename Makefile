@@ -25,7 +25,7 @@ verify-release:
 	./scripts/verify-release.sh $(VERSION)
 
 # Requires Playwright and Chrome; exercises the live viewer on an isolated port.
-.PHONY: test-table-headers test-table-layout test-chrome test-editor test-t3 test-svg-fit
+.PHONY: test-table-headers test-table-layout test-chrome test-editor test-t3 test-svg-fit test-raster-fit
 
 # The journeys below run a serve-view of their own. It must not advertise
 # itself to a T3 Code running on this machine. The check fails the target
@@ -51,6 +51,14 @@ test-table-layout:
 test-svg-fit:
 	go build -o "$(JOURNEY_BUILD_DIR)/vellum-svg-fit-journey" ./cmd/vellum
 	$(NO_T3) VELLUM_BINARY="$(JOURNEY_BUILD_DIR)/vellum-svg-fit-journey" $(ROOTS_CHECK) node scripts/svg-fit-journey.cjs
+
+# Requires `npm ci` in editor/, Chrome, and Playwright's Firefox. A standalone
+# screenshot grows until its text is readable, and no further than 2:1 or the
+# room; a photo does not. OCR is macOS Vision.
+test-raster-fit:
+	go build -o "$(JOURNEY_BUILD_DIR)/vellum-raster-fit-journey" ./cmd/vellum
+	go build -o "$(JOURNEY_BUILD_DIR)/rasterpng" ./internal/rasterfit/cmd/rasterpng
+	$(NO_T3) VELLUM_BINARY="$(JOURNEY_BUILD_DIR)/vellum-raster-fit-journey" RASTERPNG="$(JOURNEY_BUILD_DIR)/rasterpng" $(ROOTS_CHECK) node scripts/raster-fit-journey.cjs
 
 # Requires `npm ci` in editor/, Chrome, Playwright's Firefox, and mmdc. The
 # viewer's chrome in a real browser: the bar's name and title, the contents

@@ -88,6 +88,10 @@ type Server struct {
 	fits sync.Map
 	// remote remembers remote SVG measurements (fit_remote.go).
 	remote remoteFits
+	// rasters bounds deferred OCR requests and remembers their results.
+	rasters rasterFits
+	// RecognizeRaster, when non-nil, replaces Vision (tests).
+	RecognizeRaster rasterRecognizer
 
 	// MCP, when non-nil, is mounted at MCPPath so the brew-service
 	// process hosts streamable HTTP MCP on the same listener as the view.

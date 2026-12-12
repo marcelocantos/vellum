@@ -2705,20 +2705,38 @@ targets:
     achieved: 2026-11-25
   T85:
     name: A standalone raster image of a diagram or screenshot grows until its text, measured by OCR, reaches reading size
-    status: identified
+    status: achieved
     value: 0.0
     cost: 0.0
+    attestation: cv 2664 reran the original cv 2637 shipped-viewer probe after the repair. The 2x PNG returned 200 CSS px and 25em, the image with inline width stayed out of OCR fitting, and Vision measured the local WebP. cv 2658 reproduced the repeated-image density regression in Chrome and Firefox. cv 2663 passed the expanded journey in both browsers at 1400px and 700px, including first paint, growth, the 2:1 cap, per-occurrence density, author sizing and the text-free JPEG. The sanitizer tests discard document-supplied viewer markers from HTML and inline SVG, and the fit route rejects an undeclared density. OCR results are cached by image content. Windows keeps its usual raster sizing. Full gate cv 2663 passed with one macOS Developer ID signing exemption, zero pasteboard exemptions and zero Windows skips.
     acceptance:
     - On macOS the viewer measures text line heights in a standalone PNG/JPEG/WebP image with Vision (`VNRecognizeTextRequest`), caches the result by file stamp, and fits the image by the same rule as SVG (🎯T84).
     - 'Growth stops at whichever comes first: the text reaching reading size, or 2 CSS pixels per image pixel (2:1 on a non-retina basis). Past that, pixelation leaves little gain in readability. An image that declares a higher density (srcset, or a 2x name) is measured in its own CSS pixels.'
     - An image with no recognised text, or one the author sized, keeps today's behaviour.
     - Windows uses `Windows.Media.Ocr` or keeps today's behaviour, stated either way; first paint does not wait on OCR.
     - A journey checks a fixture screenshot with small text is drawn wider, stops at 2:1 when its text is tiny, and a photo without text is not resized.
-    context: 'Raised by the user while scoping 🎯T84: raster diagrams and screenshots have undersized text that SVG measurement cannot see.'
+    context: |-
+      Raised while scoping 🎯T84: raster diagrams and screenshots have undersized text that SVG measurement cannot see.
+
+      The viewer measures PNG, JPEG and WebP with Vision after first paint and caches the measurement by image content, so a same-stamp replacement cannot reuse a stale scale. Growth uses the SVG rule and stops at 2 CSS pixels per CSS pixel after density. A srcset density descriptor is recorded as data-vellum-density before the sanitiser drops srcset; an inline width or height is recorded as data-vellum-author-sized. Width and height attributes are kept and also suppress growth. A container-bound style (max-width: 100%; height: auto) still grows. Windows leaves the raster at its present size (ErrUnavailable).
+
+      🎯T62: a sanitiser that replaces safehtml.Document must call rasterfit.NoteImage on each img before it filters attributes, and must allow data-vellum-density (a number from 1 to 8) and data-vellum-author-sized (empty). Do not allow style or srcset through. If that sanitiser also drops width or height, set AuthorSizedAttr when either attribute is present.
+
+      cv 2646: ignoring the recorded density failed (a 2x image drawn at 400px / 37.5em). cv 2647: ignoring the author-size attribute marked the inline-width image pending. Both mutations were reverted. cv gate 2653 is green: macOS skipped=1 (pasteboard-exempt=0, dev-signing-exempt=1, baseline 0 others), Windows skipped=0.
+
+
+      Achieved 2026-12-13: TestRasterFigure_SrcsetDensityAndAuthorStyle and TestDocument_RecordsImageFitHints cover the cv 2637 probe: a srcset 2x image is 200 CSS px capped at 25em, an explicit 1x on an @2x name stays 400 CSS px at 37.5em, inline width and height are not enlarged, and max-width 100% still grows. cv 2646 failed when the recorded density was ignored. cv 2647 failed when the author-size attribute was ignored. Both mutations were reverted. The measurement cache is by image content. cv gate 2653 green: macOS skipped=1 (pasteboard-exempt=0, dev-signing-exempt=1, baseline 0 others), Windows skipped=0. Raster journey passed in Chrome and Firefox.
+
+      The review in cv 2658 showed that repeated uses of one file with different density descriptors took the first density. The pending raster now sends its density and the server matches it against an eligible standalone figure in the sanitized document. The 🎯T62 branch changes only the ledger. Its sanitizer is already in the base of this branch, and inline SVG and its HTML labels now discard viewer-owned attributes. The new cache format regenerates old HTML shells. cv 2659 reran the original shipped-viewer probe: 200 CSS px and 25em for the 2x PNG, ineligible for OCR fit for the inline-sized PNG, and Vision OCR returned a 400 CSS px fit for local WebP.
+
+      Reverted 2026-12-13: cv 2658 reproduced a shipped regression when one image is shown at two declared densities. The repaired viewer and expanded journey need a fresh gate.
+
+      Achieved 2026-12-13: cv 2664 reran the original cv 2637 shipped-viewer probe after the repair. The 2x PNG returned 200 CSS px and 25em, the image with inline width stayed out of OCR fitting, and Vision measured the local WebP. cv 2658 reproduced the repeated-image density regression in Chrome and Firefox. cv 2663 passed the expanded journey in both browsers at 1400px and 700px, including first paint, growth, the 2:1 cap, per-occurrence density, author sizing and the text-free JPEG. The sanitizer tests discard document-supplied viewer markers from HTML and inline SVG, and the fit route rejects an undeclared density. OCR results are cached by image content. Windows keeps its usual raster sizing. Full gate cv 2663 passed with one macOS Developer ID signing exemption, zero pasteboard exemptions and zero Windows skips.
     depends_on:
     - T84
     origin: manual
     discovered: 2026-11-25
+    achieved: 2026-12-13
   T86:
     name: Rebuilding the dev viewer does not raise a new macOS privacy prompt
     status: converging

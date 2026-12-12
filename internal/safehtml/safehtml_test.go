@@ -216,13 +216,13 @@ func TestDocument_KeepsInlineSVG(t *testing.T) {
 	const drawing = `<svg viewBox="0 0 100 40" width="200" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" onload="x()">` +
 		`<style>.a > text { fill: red } </style>` +
 		`<defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/></linearGradient><clipPath id="c"><rect width="10" height="10"/></clipPath></defs>` +
-		`<rect class="a vellum-toolbar" width="100" height="40" fill="url(#g)" style="stroke:blue" clip-path="url(#c)"/>` +
+		`<rect class="a vellum-toolbar" width="100" height="40" fill="url(#g)" style="stroke:blue" clip-path="url(#c)" data-vellum-figure=""/>` +
 		`<a xlink:href="https://example.com/p" target="_blank"><text x="5" y="20" font-size="12">Hi &amp; <tspan font-weight="bold">bye</tspan></text></a>` +
 		`<a href="other.md"><text>doc</text></a>` +
 		`<use href="#g"/><image href="pic.png" width="5" height="5"/>` +
 		`<circle r="3"><animate attributeName="r" from="1" to="3" dur="1s" repeatCount="indefinite"/></circle>` +
 		`<g><animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="2s"/></g>` +
-		`<foreignObject x="0" y="0" width="100" height="40"><div xmlns="http://www.w3.org/1999/xhtml" style="display:table-cell;white-space:nowrap"><span class="label" onclick="x()">A<br>B</span></div></foreignObject>` +
+		`<foreignObject x="0" y="0" width="100" height="40"><div xmlns="http://www.w3.org/1999/xhtml" style="display:table-cell;white-space:nowrap" data-vellum-figure-pending=""><span class="label" onclick="x()">A<br>B</span></div></foreignObject>` +
 		`<script>alert(1)</script><!-- note -->` +
 		`</svg>`
 	const want = `<svg viewBox="0 0 100 40" width="200" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">` +
@@ -250,6 +250,64 @@ func TestDocument_KeepsInlineSVG(t *testing.T) {
 	// math itself.
 	if got := Document(`<math><mi>x</mi></math>`); got != "" {
 		t.Fatalf("MathML passed: %s", got)
+	}
+}
+
+// The viewer drops srcset and every style but text-align. Density and
+// an inline size are recorded first, as numbers and an empty attribute,
+// so the fit pass can still see them. A document cannot supply the
+// attributes itself.
+func TestDocument_RecordsImageFitHints(t *testing.T) {
+	out := Document(
+		`<img src="small.png" alt="responsive" srcset="small.png 2x">` +
+			`<img src="tiny.png" alt="authored" style="width: 128px">` +
+			`<img src="shot@2x.png" alt="explicit" srcset="shot@2x.png 1x">` +
+			`<img src="fluid.png" alt="fluid" style="max-width: 100%; height: auto">` +
+			`<img src="plain.png" alt="forged" data-vellum-density="2" data-vellum-author-sized="">` +
+			`<img src="small.png" alt="conflicting" srcset="small.png 2x" data-vellum-density="1" data-vellum-author-sized="">` +
+			`<img src="tall.png" alt="tall" style="height: 40px">`,
+	)
+	tag := func(alt string) string {
+		t.Helper()
+		needle := `alt="` + alt + `"`
+		i := strings.Index(out, needle)
+		if i < 0 {
+			t.Fatalf("no %s in %s", alt, out)
+		}
+		start := strings.LastIndex(out[:i], "<img")
+		end := strings.Index(out[i:], ">")
+		if start < 0 || end < 0 {
+			t.Fatalf("broken tag for %s in %s", alt, out)
+		}
+		return out[start : i+end+1]
+	}
+	responsive, authored := tag("responsive"), tag("authored")
+	explicit, fluid := tag("explicit"), tag("fluid")
+	forged, tall := tag("forged"), tag("tall")
+	if !strings.Contains(responsive, `data-vellum-density="2"`) || strings.Contains(responsive, "srcset") {
+		t.Fatalf("srcset density was not recorded: %s", responsive)
+	}
+	if !strings.Contains(authored, `data-vellum-author-sized=""`) || strings.Contains(authored, "width") || strings.Contains(authored, "style") {
+		t.Fatalf("inline width was not recorded: %s", authored)
+	}
+	if !strings.Contains(explicit, `data-vellum-density="1"`) || strings.Contains(explicit, "srcset") {
+		t.Fatalf("explicit 1x was not recorded: %s", explicit)
+	}
+	if strings.Contains(fluid, "data-vellum-") || strings.Contains(fluid, "style") {
+		t.Fatalf("a container-bound style was treated as a size: %s", fluid)
+	}
+	if strings.Contains(forged, "data-vellum-") {
+		t.Fatalf("a document-supplied fit attribute survived: %s", forged)
+	}
+	if conflicting := tag("conflicting"); !strings.Contains(conflicting, `data-vellum-density="2"`) ||
+		strings.Count(conflicting, "data-vellum-") != 1 {
+		t.Fatalf("document-supplied fit attributes overrode the derived density: %s", conflicting)
+	}
+	if !strings.Contains(tall, `data-vellum-author-sized=""`) || strings.Contains(tall, "style=") {
+		t.Fatalf("inline height was not recorded: %s", tall)
+	}
+	if strings.Contains(out, "srcset") || strings.Contains(out, "128px") || strings.Contains(out, "max-width") {
+		t.Fatalf("srcset or a sizing style survived:\n%s", out)
 	}
 }
 

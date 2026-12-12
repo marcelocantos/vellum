@@ -194,6 +194,7 @@ func (s *Server) T3Handler() http.Handler {
 	mux.HandleFunc(ChromeEditPath, s.handleEdit)
 	mux.HandleFunc(ChromeEditorPrefix, s.handleEditorAsset)
 	mux.HandleFunc(ChromeFragmentPath, s.handleFragment)
+	mux.HandleFunc(ChromeSVGFitPath, s.handleSVGFit)
 	mux.HandleFunc(ChromeFaviconPath, s.handleFavicon)
 	mux.Handle(ChromeKaTeXPrefix, http.StripPrefix(ChromeKaTeXPrefix, http.FileServerFS(embed.KaTeX())))
 	stateChanging := map[string]bool{

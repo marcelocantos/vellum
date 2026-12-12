@@ -7,12 +7,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/net/html"
 
+	"github.com/marcelocantos/vellum/internal/rasterfit"
 	"github.com/marcelocantos/vellum/internal/svgfit"
 )
 
@@ -116,9 +119,9 @@ func (s *Server) measureRemote(ctx context.Context, src string) (svgfit.Fit, boo
 	}
 }
 
-// handleSVGFit measures a remote figure of the document named by path.
-// It fetches only an image that document shows, so the route is not a
-// way to make the viewer fetch anything else.
+// handleSVGFit measures a figure of the document named by path: a remote
+// SVG, or a standalone PNG, JPEG or WebP in a served folder. It reads
+// only an image that document shows.
 func (s *Server) handleSVGFit(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -129,10 +132,22 @@ func (s *Server) handleSVGFit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	src, ok := remoteImageURL(r.URL.Query().Get("src"))
-	if !ok {
-		http.Error(w, "src is not a remote image", http.StatusBadRequest)
-		return
+	query := r.URL.Query()
+	raw := query.Get("src")
+	raster, local := resolveAsked(raw, filepath.Dir(absPath))
+	isRaster := local && rasterfit.IsRaster(raster)
+	if isRaster {
+		w.Header().Set("Cache-Control", "no-store")
+		if !s.rasterAvailable() {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		active := s.rasters.active.Add(1)
+		defer s.rasters.active.Add(-1)
+		if active > maxRasterRequests {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 	}
 	body, _, err := s.cachedHTML(r.Context(), absPath)
 	if err != nil {
@@ -140,6 +155,29 @@ func (s *Server) handleSVGFit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if isRaster {
+		var requested float64
+		if val := query.Get("density"); val != "" {
+			d, err := strconv.ParseFloat(val, 64)
+			if err != nil || !(d >= 1) {
+				http.Error(w, "invalid raster density", http.StatusBadRequest)
+				return
+			}
+			requested = d
+		}
+		density := s.rasterTarget(string(body), filepath.Dir(absPath), raster, requested)
+		if density == 0 {
+			http.Error(w, "src is not an eligible figure", http.StatusBadRequest)
+			return
+		}
+		s.writeRasterFit(w, raster, density)
+		return
+	}
+	src, ok := remoteImageURL(raw)
+	if !ok {
+		http.Error(w, "src is not a remote image", http.StatusBadRequest)
+		return
+	}
 	if !showsImage(string(body), src) {
 		w.WriteHeader(http.StatusNoContent)
 		return

@@ -206,6 +206,17 @@ func TestGrowEm(t *testing.T) {
 	if got := (Fit{Width: 400, Height: 300}).GrowEm(); got != 0 {
 		t.Errorf("a drawing with no text grows to %.2fem, want 0", got)
 	}
+	// Twice natural is 800px, 50em. A rule that wants 1200px stops there.
+	capped := Fit{Width: 400, Height: 300, Small: 4, Typical: 4}
+	if got := capped.GrowEmAtMost(2) * pagePx; !near(got, 800) {
+		t.Errorf("capped width %.1fpx, want 800", got)
+	}
+	if got := capped.GrowEmAtMost(2); got >= capped.GrowEm() {
+		t.Errorf("the cap did not bind: %.2f vs %.2f", got, capped.GrowEm())
+	}
+	if got := (Fit{Width: 400, Small: 8, Typical: 8}).GrowEmAtMost(2); !near(got, (Fit{Width: 400, Small: 8, Typical: 8}).GrowEm()) {
+		t.Errorf("a scale under the cap changed: %.2f", got)
+	}
 }
 
 func TestMeasure_StandaloneFile(t *testing.T) {
