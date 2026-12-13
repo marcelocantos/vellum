@@ -48,9 +48,10 @@ var (
 
 // lazyLoadImages marks every <img> as browser-lazy so first paint of the
 // article text does not wait on image bytes. Tags that already declare
-// loading= are left alone (an author's eager hint wins).
+// loading= are left alone (an author's eager hint wins). An img written
+// only inside a comment is not a tag and is left alone.
 func lazyLoadImages(html string) string {
-	return imgTagRe.ReplaceAllStringFunc(html, func(m string) string {
+	return convert.ReplaceOutsideComments(html, imgTagRe, func(m string) string {
 		sub := imgTagRe.FindStringSubmatch(m)
 		if len(sub) != 3 {
 			return m
@@ -75,7 +76,7 @@ func lazyLoadImages(html string) string {
 // the SVG arrives. A placeholder with no cached render keeps the generic
 // loading box.
 func (s *Server) reserveDiagramBoxes(page, cacheRoot string) string {
-	return mermaidPlaceholderRe.ReplaceAllStringFunc(page, func(m string) string {
+	return convert.ReplaceOutsideComments(page, mermaidPlaceholderRe, func(m string) string {
 		id := mermaidPlaceholderRe.FindStringSubmatch(m)[1]
 		f, err := os.Open(fragmentCachePath(cacheRoot, id))
 		if err != nil {
@@ -344,8 +345,15 @@ func (s *Server) completeHTML(ctx context.Context, absPath string) (html string,
 	}
 	html, soft = convert.ResolveFragments(string(shell), convert.ScrubFragments(results))
 	// Scroll-mapping and task attributes are for the live page, not a paste.
-	html = sourceLineAttrRe.ReplaceAllString(html, "")
-	return clipboardTaskBoxRe.ReplaceAllString(html, `<input$1 disabled="" type="checkbox">`), soft, nil
+	html = convert.ReplaceOutsideComments(html, sourceLineAttrRe, func(string) string { return "" })
+	html = convert.ReplaceOutsideComments(html, clipboardTaskBoxRe, func(m string) string {
+		sub := clipboardTaskBoxRe.FindStringSubmatch(m)
+		if len(sub) != 2 {
+			return m
+		}
+		return `<input` + sub[1] + ` disabled="" type="checkbox">`
+	})
+	return html, soft, nil
 }
 
 // handleFragment serves one deferred fragment for ?path=…&id=…. Ids are

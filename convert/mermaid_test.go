@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marcelocantos/vellum/internal/safehtml"
 	"github.com/marcelocantos/vellum/internal/testdeps"
 )
 
@@ -518,5 +519,76 @@ func TestRenderMermaid_EachSVGHasItsOwnID(t *testing.T) {
 				t.Fatal("SVG did not contain its own diagram exclusively")
 			}
 		})
+	}
+}
+
+// TestRenderMermaid_InitCannotRestyleThePage is the themeCSS and fontFamily
+// half of 🎯T62 finding 2. Mermaid rewrites every ' to " before it parses
+// an init directive, so the report's [data-vellum="consent-always"] is
+// spelled without quotes here; the selector text is the report's. The
+// same CSS is refused again by safehtml.Rendered.
+func TestRenderMermaid_InitCannotRestyleThePage(t *testing.T) {
+	testdeps.Need(t, "mmdc", "node")
+	cases := []struct {
+		name, src string
+		bad       []string
+	}{
+		{
+			"themeCSS",
+			"%%{init: {'themeCSS': '.vellum-toolbar{display:none!important} #vellum-consent{display:block!important;position:fixed;inset:0;opacity:0;z-index:99999} [data-vellum=consent-always]{position:fixed;inset:0;width:100vw;height:100vh}'}}%%\n" +
+				"graph TD\n  A --> B\n",
+			[]string{"vellum-toolbar", "vellum-consent", "consent-always", "position:fixed", "data-vellum"},
+		},
+		{
+			"fontFamily breakout",
+			"%%{init: {'fontFamily': 'x{}.vellum-toolbar{display:none!important}'}}%%\n" +
+				"graph TD\n  A --> B\n",
+			[]string{"vellum-toolbar"},
+		},
+		{
+			"altFontFamily breakout",
+			"%%{init: {'altFontFamily': 'x{}.vellum-toolbar{display:none!important}'}}%%\n" +
+				"graph TD\n  A --> B\n",
+			[]string{"vellum-toolbar"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svg, err := renderMermaid(context.Background(), tc.src, MermaidSVG)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lower := strings.ToLower(svg)
+			for _, bad := range tc.bad {
+				if strings.Contains(lower, bad) {
+					t.Fatalf("%q survived in the diagram SVG", bad)
+				}
+			}
+			scrubbed := strings.ToLower(safehtml.Rendered(svg))
+			for _, bad := range tc.bad {
+				if strings.Contains(scrubbed, bad) {
+					t.Fatalf("%q survived safehtml.Rendered", bad)
+				}
+			}
+		})
+	}
+}
+
+// A diagram may still choose a Mermaid theme. Forest's node fill has to
+// be in the SVG and still there after the viewer scrub. KaTeX's markup
+// is covered in safehtml.
+func TestRenderMermaid_ForestThemeSurvivesScrub(t *testing.T) {
+	testdeps.Need(t, "mmdc", "node")
+	const src = "%%{init: {'theme': 'forest'}}%%\ngraph TD\n  A[ForestLabel] --> B\n"
+	svg, err := renderMermaid(context.Background(), src, MermaidSVG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.ToLower(svg), "cde498") || !strings.Contains(svg, "ForestLabel") {
+		t.Fatalf("forest theme did not render:\n%.800s", svg)
+	}
+	out := safehtml.Rendered(svg)
+	if !strings.Contains(strings.ToLower(out), "cde498") || !strings.Contains(out, "ForestLabel") {
+		t.Fatalf("forest theme did not survive the viewer scrub:\n%.800s", out)
 	}
 }

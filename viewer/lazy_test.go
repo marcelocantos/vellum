@@ -88,6 +88,38 @@ func fragmentURL(ts, md, id string) string {
 	return ts + ChromeFragmentPath + "?path=" + url.QueryEscape(md) + "&id=" + id
 }
 
+func TestLazyLoadImages_DoesNotCloseComment(t *testing.T) {
+	in := `<!-- <img --> <p>TAIL</p>`
+	out := lazyLoadImages(in)
+	if strings.Contains(out, `loading=`) {
+		t.Fatalf("rewrote an img inside a comment:\n%s", out)
+	}
+	if !textOutsideComments(out, "TAIL") {
+		t.Fatalf("comment closer was removed:\n%s", out)
+	}
+
+	for _, prefix := range []string{"<!-->", "<!--->", "<!-- x --!>"} {
+		got := lazyLoadImages(prefix + `<img src="a.png">`)
+		if !strings.Contains(got, `loading="lazy"`) {
+			t.Fatalf("img after %s was not marked lazy:\n%s", prefix, got)
+		}
+	}
+}
+
+func TestCompleteHTML_SourceLineRewriteDoesNotCloseComment(t *testing.T) {
+	in := `<!-- -- data-source-line="1">><style>.vellum-toolbar{display:none}</style><!-- --><p data-source-line="2">TAIL</p>`
+	out := convert.ReplaceOutsideComments(in, sourceLineAttrRe, func(string) string { return "" })
+	if n := countTags(out, "style"); n != 0 {
+		t.Fatalf("source-line rewrite closed a comment (%d style tags):\n%s", n, out)
+	}
+	if strings.Contains(out, `data-source-line="2"`) {
+		t.Fatalf("real source-line attr was not stripped:\n%s", out)
+	}
+	if !textOutsideComments(out, "TAIL") {
+		t.Fatalf("tail left the page:\n%s", out)
+	}
+}
+
 func TestLazyLoadImages(t *testing.T) {
 	in := `<p><img src="a.png" alt="a"><img loading="eager" src="b.png"><IMG src="c.png" decoding="sync"></p>`
 	out := lazyLoadImages(in)
@@ -423,6 +455,27 @@ func TestServer_ClipboardResolvesEveryFragment(t *testing.T) {
 	}
 	if !strings.Contains(string(shell), "vellum-deferred") {
 		t.Fatalf("shell cache lost its placeholders:\n%s", shell)
+	}
+}
+
+func TestReserveDiagramBoxes_SkipsPlaceholderInComment(t *testing.T) {
+	dir := t.TempDir()
+	const id = "0123456789abcdef"
+	svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 418" style="max-width: 360px"></svg>`
+	if err := os.WriteFile(fragmentCachePath(dir, id), []byte(svg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	comment := `<!-- <div class="vellum-deferred vellum-deferred-mermaid" data-vellum-fragment="` + id + `"> -->`
+	real := `<div class="vellum-deferred vellum-deferred-mermaid" data-vellum-fragment="` + id + `">x</div>`
+	out := (&Server{}).reserveDiagramBoxes(comment+real, dir)
+	if strings.Contains(out, `<!-- <div class="vellum-deferred vellum-deferred-mermaid" data-vellum-fragment="`+id+`" style=`) {
+		t.Fatalf("styled a placeholder inside a comment:\n%s", out)
+	}
+	if !strings.Contains(out, comment) {
+		t.Fatalf("comment was rewritten:\n%s", out)
+	}
+	if !strings.Contains(out, `data-vellum-fragment="`+id+`" style="aspect-ratio:`) && !strings.Contains(out, `style="aspect-ratio:`) {
+		t.Fatalf("real placeholder was not sized:\n%s", out)
 	}
 }
 

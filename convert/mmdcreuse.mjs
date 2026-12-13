@@ -67,11 +67,23 @@ try {
       // embedded fonts, deviceScaleFactor 2 for PNG and 1 for SVG, and
       // the SVG id vellum asks for. theme is left unset, as the CLI does
       // when --theme is omitted.
+      //
+      // Lock security, raw CSS and values interpolated into CSS across
+      // all Mermaid diagram config forms. A diagram can choose a built-in
+      // theme and can still use SVG text labels.
       const scale = req.format === "png" ? 2 : 1;
       const opts = {
         backgroundColor: "white",
         fontEmbed: true,
-        mermaidConfig: { theme: undefined },
+        mermaidConfig: {
+          theme: undefined,
+          securityLevel: "strict",
+          secure: [
+            "secure", "securityLevel", "startOnLoad", "maxTextSize",
+            "suppressErrorRendering", "maxEdges", "themeCSS", "themeVariables",
+            "fontFamily", "altFontFamily",
+          ],
+        },
         viewport: { width: 0, height: 0, deviceScaleFactor: scale },
       };
       if (req.svgId) opts.svgId = req.svgId;

@@ -17,6 +17,41 @@ import (
 	"github.com/marcelocantos/vellum/convert"
 )
 
+func TestRewriteFragmentHrefs_DoesNotCloseComment(t *testing.T) {
+	in := `<!-- <a href=#x--> <p>TAIL</p>`
+	out := rewriteFragmentHrefs(in, "/doc.md")
+	if strings.Contains(out, "/doc.md") {
+		t.Fatalf("rewrote a fragment inside a comment:\n%s", out)
+	}
+	if !textOutsideComments(out, "TAIL") {
+		t.Fatalf("comment closer was removed:\n%s", out)
+	}
+
+	for _, prefix := range []string{"<!-->", "<!--->", "<!-- x --!>"} {
+		got := rewriteFragmentHrefs(prefix+`<a href="#sec">s</a>`, "/doc.md")
+		if !strings.Contains(got, `href="/doc.md#sec"`) {
+			t.Fatalf("fragment link after %s was not rewritten:\n%s", prefix, got)
+		}
+	}
+}
+
+func TestRewriteMarkdownHrefs_DoesNotCloseComment(t *testing.T) {
+	in := `<!-- href="file:///a.md?q=-->" <p>TAIL</p>`
+	out := rewriteMarkdownHrefs(in, "/docs/note.md", "http://127.0.0.1:18742")
+	if strings.Contains(out, "127.0.0.1") {
+		t.Fatalf("rewrote href inside a comment:\n%s", out)
+	}
+	if !textOutsideComments(out, "TAIL") {
+		t.Fatalf("comment closer was removed:\n%s", out)
+	}
+
+	bleed := `<!-- href=" --> <a href="other.md">o</a>`
+	got := rewriteMarkdownHrefs(bleed, "/docs/note.md", "http://127.0.0.1:18742")
+	if !strings.Contains(got, `href="http://127.0.0.1:18742/docs/other.md"`) {
+		t.Fatalf("comment quote bled into real link:\n%s", got)
+	}
+}
+
 func TestRewriteFragmentHrefs(t *testing.T) {
 	doc := "/n/sub dir/a&b.md"
 	docPath := pathURL(doc) // "/n/sub%20dir/a&b.md"
@@ -51,18 +86,15 @@ var (
 	pageHrefRe = regexp.MustCompile(`<a\b[^>]*\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
 )
 
-// browserResolve resolves every <a href> of page the way a browser does:
-// against the first <base href>, after HTML-unescaping the attribute.
-func browserResolve(t *testing.T, page string) []*url.URL {
+// browserResolve resolves every <a href> of page the way a browser does
+// with base-uri 'none': against the document URL, after HTML-unescaping
+// the attribute. A <base> element is a policy violation.
+func browserResolve(t *testing.T, page string, pageURL *url.URL) []*url.URL {
 	t.Helper()
-	m := pageBaseRe.FindStringSubmatch(page)
-	if m == nil {
-		t.Fatalf("no <base href> in page")
+	if pageBaseRe.MatchString(page) {
+		t.Fatalf("page sets <base>, which base-uri 'none' refuses")
 	}
-	base, err := url.Parse(html.UnescapeString(m[1]))
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := pageURL
 	var out []*url.URL
 	for _, sm := range pageHrefRe.FindAllStringSubmatch(page, -1) {
 		raw := sm[1] + sm[2] + sm[3]
@@ -113,7 +145,7 @@ func TestServer_FragmentLinksResolveToDocument(t *testing.T) {
 			}
 		}
 		got := map[string]bool{}
-		for _, u := range browserResolve(t, page) {
+		for _, u := range browserResolve(t, page, doc) {
 			if u.Fragment == "" {
 				continue
 			}
@@ -127,7 +159,7 @@ func TestServer_FragmentLinksResolveToDocument(t *testing.T) {
 				t.Errorf("%s (%d): no link to #%s; got %v", label, i, want, got)
 			}
 		}
-		// Relative non-fragment references still resolve against <base>.
+		// Relative images stay relative and resolve against the document URL.
 		if !strings.Contains(page, `src="pic.png"`) {
 			t.Errorf("%s: relative image rewritten", label)
 		}

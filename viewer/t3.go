@@ -24,6 +24,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/marcelocantos/vellum/convert"
 	"github.com/marcelocantos/vellum/embed"
 )
 
@@ -487,8 +488,8 @@ var (
 // stray relative URL must not reach another route.
 func embedLocalRefs(page, sourcePath string) string {
 	dir := filepath.Dir(sourcePath)
-	page = baseTagRe.ReplaceAllString(page, "")
-	page = hrefAttrRe.ReplaceAllStringFunc(page, func(m string) string {
+	page = stripBaseTags(page)
+	page = convert.ReplaceOutsideComments(page, hrefAttrRe, func(m string) string {
 		sub := hrefAttrRe.FindStringSubmatch(m)
 		prefix, q, raw := sub[1], sub[2], sub[3]
 		if strings.HasPrefix(raw, ChromePrefix) {
@@ -507,7 +508,7 @@ func embedLocalRefs(page, sourcePath string) string {
 		}
 		return prefix + q + href + q
 	})
-	return srcAttrRe.ReplaceAllStringFunc(page, func(m string) string {
+	return convert.ReplaceOutsideComments(page, srcAttrRe, func(m string) string {
 		sub := srcAttrRe.FindStringSubmatch(m)
 		prefix, q, raw := sub[1], sub[2], sub[3]
 		abs, _, ok := localRef(raw, dir)

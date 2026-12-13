@@ -4,13 +4,16 @@
 package viewer
 
 import (
+	"bytes"
 	_ "embed"
 	"html"
 	"path/filepath"
 	"regexp"
 	"strings"
 
+	"github.com/marcelocantos/vellum/convert"
 	"github.com/marcelocantos/vellum/internal/hint"
+	nethtml "golang.org/x/net/html"
 )
 
 // Chrome action paths on the view server (not filesystem paths).
@@ -39,14 +42,6 @@ var chromeJS string
 
 //go:embed favicon.svg
 var faviconSVG string
-
-var (
-	headOpenRe  = regexp.MustCompile(`(?i)<head[^>]*>`)
-	headCloseRe = regexp.MustCompile(`(?i)</head>`)
-	bodyOpenRe  = regexp.MustCompile(`(?i)<body([^>]*)>`)
-	bodyCloseRe = regexp.MustCompile(`(?i)</body>`)
-	bodyClassRe = regexp.MustCompile(`(?i)(\bclass\s*=\s*)(["'])([^"']*)(["'])`)
-)
 
 // chromePage describes one served page for injectChrome.
 type chromePage struct {
@@ -78,35 +73,155 @@ func (p *chromePage) apiRoot() string {
 // injectChrome wraps convert HTML with view-server chrome (toolbar, TOC
 // shell, lightbox). The convert-cache file is left untouched; callers
 // apply this per response.
+//
+// Insertion is on the parsed tree. A comment such as <!-- </body> --> is
+// a comment node, not the end of the body, so the chrome script cannot
+// land inside it.
 func injectChrome(htmlDoc string, page *chromePage) string {
 	if htmlDoc == "" {
 		return htmlDoc
 	}
-	htmlDoc = addBodyClass(htmlDoc, "vellum-view")
-	if page.Embedded {
-		// Before anything else in the head, so it governs every script.
-		if loc := headOpenRe.FindStringIndex(htmlDoc); loc != nil {
-			htmlDoc = htmlDoc[:loc[1]] + embeddedScriptPolicyMeta(page.Nonce) + htmlDoc[loc[1]:]
-		}
-	}
-	if loc := headCloseRe.FindStringIndex(htmlDoc); loc != nil {
-		htmlDoc = htmlDoc[:loc[0]] + chromeFaviconLink(page) + chromeThemeInitScript(page.Nonce) + htmlDoc[loc[0]:]
-	}
-	open := bodyOpenRe.FindStringIndex(htmlDoc)
-	close := bodyCloseRe.FindStringIndex(htmlDoc)
-	if open == nil || close == nil || close[0] < open[1] {
+	doc, err := nethtml.Parse(strings.NewReader(htmlDoc))
+	if err != nil {
 		return htmlDoc
 	}
-	inner := htmlDoc[open[1]:close[0]]
-	wrapped := chromeOpen(page) + inner + chromeClose()
-	htmlDoc = htmlDoc[:open[1]] + wrapped + htmlDoc[close[0]:]
-	if loc := headCloseRe.FindStringIndex(htmlDoc); loc != nil {
-		htmlDoc = htmlDoc[:loc[0]] + chromeStyleTag() + htmlDoc[loc[0]:]
+	head := findElement(doc, "head")
+	body := findElement(doc, "body")
+	if head == nil || body == nil {
+		return htmlDoc
 	}
-	if loc := bodyCloseRe.FindStringIndex(htmlDoc); loc != nil {
-		htmlDoc = htmlDoc[:loc[0]] + chromeScriptTag(page.Nonce) + htmlDoc[loc[0]:]
+	addClass(body, "vellum-view")
+	if page.Embedded {
+		// Before anything else in the head, so it governs every script.
+		// Written raw: the policy's quotes are legal in the attribute and
+		// must stay quotes, not character references.
+		prependRaw(head, embeddedScriptPolicyMeta(page.Nonce))
 	}
-	return htmlDoc
+	appendFragment(head, chromeFaviconLink(page)+chromeThemeInitScript(page.Nonce)+chromeStyleTag())
+	wrapBody(body, page)
+	appendFragment(body, chromeScriptTag(page.Nonce))
+	var b bytes.Buffer
+	if err := nethtml.Render(&b, doc); err != nil {
+		return htmlDoc
+	}
+	// The parser writes void tags as <img/>. The rest of the pipeline and
+	// its tests use <img>, which is the same element. The rewrite stays
+	// out of comments: "<br --/>" inside one would become "<br -->" and
+	// the comment would end there.
+	return convert.ReplaceOutsideComments(b.String(), htmlVoid, func(m string) string {
+		sub := htmlVoid.FindStringSubmatch(m)
+		if len(sub) != 3 {
+			return m
+		}
+		return "<" + sub[1] + sub[2] + ">"
+	})
+}
+
+// htmlVoid matches a void element's self-closing form.
+var htmlVoid = regexp.MustCompile(`(?i)<(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)\b([^<>]*?)\s*/>`)
+
+func findElement(n *nethtml.Node, tag string) *nethtml.Node {
+	if n.Type == nethtml.ElementNode && strings.EqualFold(n.Data, tag) {
+		return n
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if f := findElement(c, tag); f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
+func parseFragment(parent *nethtml.Node, frag string) []*nethtml.Node {
+	nodes, err := nethtml.ParseFragment(strings.NewReader(frag), parent)
+	if err != nil {
+		return nil
+	}
+	return nodes
+}
+
+func appendFragment(parent *nethtml.Node, frag string) {
+	for _, n := range parseFragment(parent, frag) {
+		parent.AppendChild(n)
+	}
+}
+
+func prependRaw(parent *nethtml.Node, raw string) {
+	n := &nethtml.Node{Type: nethtml.RawNode, Data: raw}
+	if parent.FirstChild != nil {
+		parent.InsertBefore(n, parent.FirstChild)
+		return
+	}
+	parent.AppendChild(n)
+}
+
+func wrapBody(body *nethtml.Node, page *chromePage) {
+	var kids []*nethtml.Node
+	for c := body.FirstChild; c != nil; {
+		next := c.NextSibling
+		body.RemoveChild(c)
+		kids = append(kids, c)
+		c = next
+	}
+	chrome := parseFragment(body, chromeOpen(page)+chromeClose())
+	var article *nethtml.Node
+	for _, n := range chrome {
+		if f := findClass(n, "vellum-article"); f != nil {
+			article = f
+			break
+		}
+	}
+	if article == nil {
+		for _, k := range kids {
+			body.AppendChild(k)
+		}
+		return
+	}
+	for _, k := range kids {
+		article.AppendChild(k)
+	}
+	for _, n := range chrome {
+		body.AppendChild(n)
+	}
+}
+
+func findClass(n *nethtml.Node, class string) *nethtml.Node {
+	if n.Type == nethtml.ElementNode && hasClass(n, class) {
+		return n
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if f := findClass(c, class); f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
+func hasClass(n *nethtml.Node, class string) bool {
+	for _, a := range n.Attr {
+		if a.Namespace == "" && strings.EqualFold(a.Key, "class") && containsWord(a.Val, class) {
+			return true
+		}
+	}
+	return false
+}
+
+func addClass(n *nethtml.Node, class string) {
+	for i, a := range n.Attr {
+		if a.Namespace != "" || !strings.EqualFold(a.Key, "class") {
+			continue
+		}
+		if containsWord(a.Val, class) {
+			return
+		}
+		if a.Val != "" {
+			a.Val += " "
+		}
+		a.Val += class
+		n.Attr[i] = a
+		return
+	}
+	n.Attr = append(n.Attr, nethtml.Attribute{Key: "class", Val: class})
 }
 
 func chromeStyleTag() string {
@@ -125,7 +240,10 @@ func chromeFaviconLink(page *chromePage) string {
 // this response's nonce run, and 'strict-dynamic' lets them import the
 // editor bundle, whose gateway URL the server cannot name.
 func embeddedScriptPolicy(nonce string) string {
-	return "script-src 'nonce-" + nonce + "' 'strict-dynamic'; base-uri 'none'"
+	// No frame-ancestors here: this policy is what a framed T3 page
+	// enforces, and 'none' would refuse the frame. The top-level
+	// document policy still sets frame-ancestors 'none'.
+	return "script-src 'nonce-" + nonce + "' 'strict-dynamic'; object-src 'none'; base-uri 'none'; form-action 'none'"
 }
 
 // embeddedScriptPolicyMeta states that rule inside the page, where the
@@ -309,33 +427,6 @@ func chromeClose() string {
 		`</div>` +
 		`<div class="vellum-lightbox-hint">Scroll to zoom · drag to pan</div>` +
 		`</div>`
-}
-
-func addBodyClass(htmlDoc, class string) string {
-	replaced := false
-	return bodyOpenRe.ReplaceAllStringFunc(htmlDoc, func(m string) string {
-		if replaced {
-			return m
-		}
-		replaced = true
-		if bodyClassRe.MatchString(m) {
-			return bodyClassRe.ReplaceAllStringFunc(m, func(cm string) string {
-				sub := bodyClassRe.FindStringSubmatch(cm)
-				if len(sub) != 5 {
-					return cm
-				}
-				existing := sub[3]
-				if containsWord(existing, class) {
-					return cm
-				}
-				if existing != "" {
-					existing += " "
-				}
-				return sub[1] + sub[2] + existing + class + sub[4]
-			})
-		}
-		return strings.Replace(m, ">", ` class="`+class+`">`, 1)
-	})
 }
 
 func containsWord(s, word string) bool {

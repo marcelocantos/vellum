@@ -4,6 +4,7 @@
 package convert
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/marcelocantos/vellum/internal/safehtml"
+	nethtml "golang.org/x/net/html"
 )
 
 // FragmentKind names the subprocess a Fragment needs.
@@ -155,7 +157,7 @@ func (m *mermaidPreprocessor) fragments() []Fragment {
 // with deferred placeholder elements.
 func (m *mathPreprocessor) deferAll(html string) string {
 	for i, p := range m.placeholders {
-		html = strings.Replace(html, p, mathPlaceholder(mathFragment(m.exprs[i])), 1)
+		html = replacePlaceholder(html, p, mathPlaceholder(mathFragment(m.exprs[i])))
 	}
 	return html
 }
@@ -169,7 +171,7 @@ func (m *mermaidPreprocessor) deferAll(html string) string {
 			style = fmt.Sprintf(` style="max-width: %.0f%%"`, d.scale*100)
 		}
 		wrapped := `<div class="mermaid-svg"` + style + `>` + mermaidPlaceholder(mermaidFragment(d, m.format)) + `</div>`
-		html = strings.Replace(html, m.placeholders[i], wrapped, 1)
+		html = replacePlaceholder(html, m.placeholders[i], wrapped)
 	}
 	return html
 }
@@ -247,6 +249,220 @@ func RenderFragments(ctx context.Context, frags []Fragment) (map[string]Fragment
 	return results, nil
 }
 
+// replacePlaceholder replaces the first HTML comment token that equals
+// placeholder. A copy inside a larger comment, an attribute value, a
+// rawtext element, or an SVG CDATA section is not a comment token of
+// its own and is left untouched.
+func replacePlaceholder(html, placeholder, replacement string) string {
+	if placeholder == "" {
+		return html
+	}
+	comments, _ := scanHTMLSpans(html)
+	for _, sp := range comments {
+		if html[sp[0]:sp[1]] == placeholder {
+			return html[:sp[0]] + replacement + html[sp[1]:]
+		}
+	}
+	return html
+}
+
+// ReplaceOutsideComments rewrites re's matches in html except those
+// inside HTML comments (including abruptly-closed <!--> / <!--->,
+// --!>, unterminated comments, and bogus comments such as <?x> and
+// <!x>), SVG/MathML CDATA sections, and HTML rawtext/RCDATA element
+// bodies. Each outside chunk is rewritten on its own so an unclosed
+// construct inside a comment cannot match across the boundary and
+// swallow markup after it.
+func ReplaceOutsideComments(html string, re *regexp.Regexp, repl func(string) string) string {
+	_, spans := scanHTMLSpans(html)
+	if len(spans) == 0 {
+		return re.ReplaceAllStringFunc(html, repl)
+	}
+	var b strings.Builder
+	b.Grow(len(html))
+	prev := 0
+	for _, sp := range spans {
+		if prev < sp[0] {
+			b.WriteString(re.ReplaceAllStringFunc(html[prev:sp[0]], repl))
+		}
+		b.WriteString(html[sp[0]:sp[1]])
+		prev = sp[1]
+	}
+	if prev < len(html) {
+		b.WriteString(re.ReplaceAllStringFunc(html[prev:], repl))
+	}
+	return b.String()
+}
+
+type htmlScope struct {
+	tag       string
+	ns        string
+	htmlPoint bool
+}
+
+// scanHTMLSpans tokenises s with the HTML5 tokeniser and returns:
+//   - comments: exact byte spans of every CommentToken;
+//   - skipped: sorted, non-overlapping spans of comments, foreign CDATA
+//     sections, and HTML rawtext/RCDATA bodies.
+func scanHTMLSpans(s string) (comments, skipped [][2]int) {
+	z := nethtml.NewTokenizer(strings.NewReader(s))
+	var stack []htmlScope
+	pos := 0
+	rawTextNext := false
+
+	inForeign := func() bool {
+		return len(stack) > 0 && stack[len(stack)-1].ns != ""
+	}
+	inHTMLRules := func() bool {
+		return len(stack) == 0 || stack[len(stack)-1].ns == "" || stack[len(stack)-1].htmlPoint
+	}
+
+	for {
+		z.AllowCDATA(inForeign())
+		tt := z.Next()
+		if tt == nethtml.ErrorToken {
+			break
+		}
+		raw := z.Raw()
+		start := pos
+		pos += len(raw)
+
+		if rawTextNext {
+			rawTextNext = false
+			if tt == nethtml.TextToken {
+				skipped = append(skipped, [2]int{start, pos})
+				continue
+			}
+		}
+
+		switch tt {
+		case nethtml.CommentToken:
+			sp := [2]int{start, pos}
+			comments = append(comments, sp)
+			skipped = append(skipped, sp)
+		case nethtml.TextToken:
+			// The tokenizer coalesces leading text and CDATA.
+			if inForeign() && bytes.Contains(raw, []byte("<![CDATA[")) {
+				skipped = append(skipped, [2]int{start, pos})
+			}
+		case nethtml.StartTagToken, nethtml.SelfClosingTagToken:
+			token := z.Token()
+			tag := token.Data
+			// Foreign breakout tokens are processed as HTML, even when
+			// self-closing. A font breaks out only with these attributes.
+			if !inHTMLRules() && (foreignBreakoutTags[tag] || foreignFontBreakout(token)) {
+				for inForeign() && !inHTMLRules() {
+					stack = stack[:len(stack)-1]
+				}
+			}
+			htmlRules := inHTMLRules()
+			if inForeign() {
+				parent := stack[len(stack)-1]
+				switch {
+				case parent.ns == "math" && parent.htmlPoint && parent.tag != "annotation-xml" &&
+					(tag == "mglyph" || tag == "malignmark"):
+					htmlRules = false
+				case parent.ns == "math" && parent.tag == "annotation-xml" && tag == "svg":
+					htmlRules = true
+				}
+			}
+			if htmlRules {
+				if tag == "svg" || tag == "math" {
+					if tt == nethtml.StartTagToken {
+						stack = append(stack, htmlScope{tag: tag, ns: tag})
+					}
+				} else {
+					rawTextNext = isHTMLRawTextTag(tag)
+					if len(stack) != 0 && !htmlVoidTags[tag] {
+						stack = append(stack, htmlScope{tag: tag})
+					}
+				}
+			} else {
+				z.NextIsNotRawText()
+				if tt == nethtml.StartTagToken {
+					ns := stack[len(stack)-1].ns
+					stack = append(stack, htmlScope{tag: tag, ns: ns, htmlPoint: isForeignHTMLIntegrationPoint(ns, token)})
+				}
+			}
+		case nethtml.EndTagToken:
+			nameBytes, _ := z.TagName()
+			tag := string(nameBytes)
+			if !inHTMLRules() && (tag == "br" || tag == "p") {
+				for len(stack) > 0 && stack[len(stack)-1].ns != "" && !stack[len(stack)-1].htmlPoint {
+					stack = stack[:len(stack)-1]
+				}
+				continue
+			}
+			for i := len(stack) - 1; i >= 0; i-- {
+				if stack[i].tag == tag {
+					stack = stack[:i]
+					break
+				}
+			}
+		}
+	}
+	return comments, skipped
+}
+
+func isHTMLRawTextTag(tag string) bool {
+	switch tag {
+	case "iframe", "noembed", "noframes", "noscript", "plaintext", "script", "style", "textarea", "title", "xmp":
+		return true
+	}
+	return false
+}
+
+func isForeignHTMLIntegrationPoint(ns string, token nethtml.Token) bool {
+	tag := token.Data
+	switch ns {
+	case "svg":
+		return tag == "desc" || tag == "foreignobject" || tag == "title"
+	case "math":
+		switch tag {
+		case "mi", "mo", "mn", "ms", "mtext":
+			return true
+		case "annotation-xml":
+			for _, attr := range token.Attr {
+				if attr.Key == "encoding" {
+					return strings.EqualFold(attr.Val, "text/html") || strings.EqualFold(attr.Val, "application/xhtml+xml")
+				}
+			}
+		}
+	}
+	return false
+}
+
+func foreignFontBreakout(token nethtml.Token) bool {
+	if token.Data == "font" {
+		for _, attr := range token.Attr {
+			switch attr.Key {
+			case "color", "face", "size":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var htmlVoidTags = map[string]bool{
+	"area": true, "base": true, "br": true, "col": true, "embed": true,
+	"hr": true, "img": true, "input": true, "link": true, "meta": true,
+	"param": true, "source": true, "track": true, "wbr": true,
+}
+
+// foreignBreakoutTags matches HTML5's "in foreign content" breakout start tags.
+var foreignBreakoutTags = map[string]bool{
+	"b": true, "big": true, "blockquote": true, "body": true, "br": true,
+	"center": true, "code": true, "dd": true, "div": true, "dl": true,
+	"dt": true, "em": true, "embed": true, "h1": true, "h2": true,
+	"h3": true, "h4": true, "h5": true, "h6": true, "head": true,
+	"hr": true, "i": true, "img": true, "li": true, "listing": true,
+	"menu": true, "meta": true, "nobr": true, "ol": true, "p": true,
+	"pre": true, "ruby": true, "s": true, "small": true, "span": true,
+	"strong": true, "strike": true, "sub": true, "sup": true, "table": true,
+	"tt": true, "u": true, "ul": true, "var": true,
+}
+
 // ResolveFragments substitutes rendered fragments into html. A
 // placeholder whose id is absent from results is left in place, so a
 // partially rendered document can be completed later. A result with Err
@@ -257,7 +473,7 @@ func RenderFragments(ctx context.Context, frags []Fragment) (map[string]Fragment
 func ResolveFragments(html string, results map[string]FragmentResult) (string, []string) {
 	var soft []string
 	counts := map[string]int{}
-	out := fragmentPlaceholderRe.ReplaceAllStringFunc(html, func(m string) string {
+	out := ReplaceOutsideComments(html, fragmentPlaceholderRe, func(m string) string {
 		sub := fragmentPlaceholderRe.FindStringSubmatch(m)
 		kind, id, escapedSource := sub[1], sub[2], sub[3]
 		counts[kind]++

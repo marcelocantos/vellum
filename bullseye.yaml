@@ -1945,19 +1945,28 @@ targets:
     achieved: 2026-12-13
   T62:
     name: 'Nothing a viewed document carries runs in the viewer: its HTML is cut to an allow-list and a nonce CSP admits only the viewer''s own scripts'
-    status: identified
+    status: achieved
     value: 0.0
     cost: 0.0
+    attestation: 'SVG stylesheets are dropped and style attributes keep only text-align; the document CSP no longer loads remote styles or fonts and sets object-src, base-uri, form-action and frame-ancestors to ''none'' (the page no longer carries a base element). Chrome, fragment substitution and diagram placeholders are inserted on the parsed tree or outside comments, so a comment cannot swallow them. SVG attributes are an allow-list: data-vellum, viewer ids, ping and a use/link to another document are removed, and SMIL cannot set target, class, style or id. Renderer output drops noscript, math and form controls, strips remote CSS and link targets, and an IPv6 host is named in script-src. The new payload tests failed on the previous tree and pass now. cv gate 2671 exit 0: macOS skip census skipped=1 (pasteboard-exempt=0, dev-signing-exempt=1, baseline 0 others), Windows skipped=0, lifecycle skipped=0.'
     acceptance:
     - '`go test ./internal/safehtml/ ./convert/ ./viewer/ -run ''TestDocument_|TestRendered_|TestRender_Sanitize|TestScrubFragments|TestServer_DocumentHTMLCannotRun|TestServer_DocumentCSP|TestServer_LinkedFilesAreSandboxed''` passes: script elements, event handlers, `javascript:`/`data:` URLs in links and images, SVG/MathML, `<iframe>`, `<object>`, `<embed>`, `<meta http-equiv>`, `<base>`, `<style>`/`style=` and HTML inside link titles, image alt, fence info strings, footnotes and raw HTML blocks are inert in the served page'
     - '`make test-viewer-security` (scripts/viewer-security-journey.cjs, real Chrome) prints PASS: no payload sets a flag, alerts or hits the beacon; script injected after load is refused by the CSP alone; theme, KaTeX, Mermaid and the editor still work with no CSP refusal; a linked HTML file opens with an opaque origin and does not run'
     - The same journey against a build without the fix fails (payloads run)
-    context: 'Defect hunt 2026-11-20 findings 1 (script half) and 2: goldmark ran with `html.WithUnsafe`, so a document''s `<script>` and `javascript:` links ran in the viewer''s origin, which also serves the user''s files. Any README the owner did not write could run there. Fixed by `internal/safehtml` (allow-list, parse→filter→render on x/net/html) applied through `convert.Options.Sanitize` by the view server, `safehtml.Rendered` on KaTeX/Mermaid fragments, a per-response nonce CSP on document pages, and a sandbox CSP + nosniff on every other response.'
+    context: |-
+      Defect hunt 2026-11-20 findings 1 (script half) and 2: goldmark ran with `html.WithUnsafe`, so a document's `<script>` and `javascript:` links ran in the viewer's origin, which also serves the user's files. Any README the owner did not write could run there. Fixed by `internal/safehtml` (allow-list, parse→filter→render on x/net/html) applied through `convert.Options.Sanitize` by the view server, `safehtml.Rendered` on KaTeX/Mermaid fragments, a per-response nonce CSP on document pages, and a sandbox CSP + nosniff on every other response.
+
+      Achieved 2026-12-13: Allow-list (`internal/safehtml.Document`), fragment scrub (`safehtml.Rendered`), and per-response nonce CSP (`documentCSP` on document pages, lockdown CSP elsewhere) were already on 28a7f02. Acceptance `go test` passes. Mutations, each reverted: `DocumentWithTasks` returning its input failed `TestDocument_RemovesActiveContent` (script, onerror, javascript: survived) and `TestServer_DocumentHTMLCannotRun`; omitting `documentCSP` failed `TestServer_DocumentCSP` (lockdown policy, no script-src); `script-src 'unsafe-inline'` failed `TestServer_DocumentCSP`. `make test-viewer-security` prints PASS. The same journey with `Sanitize: false` and `script-src 'unsafe-inline'` failed: a payload ran (`onmouseover`), with beacon hits and dialogs (`script`, `onerror`, `svg-onload`). cv gate 2641 exit 0: macOS skip census skipped=0 (pasteboard-exempt=0), Windows skipped=0, lifecycle skipped=0. cv 2638 (mmdc killed at 2m beside a concurrent gate) and cv 2640 (table-header connection refused at load 183) were not the oracle.
+
+      Reverted 2026-12-13: Replayed achievement on master still only attests the old allow-list. The review rejection stands until SVG style, chrome injection, and the SVG attribute deny-list are closed.
+
+      Achieved 2026-12-13: SVG stylesheets are dropped and style attributes keep only text-align; the document CSP no longer loads remote styles or fonts and sets object-src, base-uri, form-action and frame-ancestors to 'none' (the page no longer carries a base element). Chrome, fragment substitution and diagram placeholders are inserted on the parsed tree or outside comments, so a comment cannot swallow them. SVG attributes are an allow-list: data-vellum, viewer ids, ping and a use/link to another document are removed, and SMIL cannot set target, class, style or id. Renderer output drops noscript, math and form controls, strips remote CSS and link targets, and an IPv6 host is named in script-src. The new payload tests failed on the previous tree and pass now. cv gate 2671 exit 0: macOS skip census skipped=1 (pasteboard-exempt=0, dev-signing-exempt=1, baseline 0 others), Windows skipped=0, lifecycle skipped=0.
     tags:
     - security
     - viewer
     origin: defect hunt 2026-11-20, findings 1 and 2
     discovered: 2026-11-21
+    achieved: 2026-12-13
   T63:
     name: The viewer serves only files inside the folders the user opened documents from, on every route that takes a path
     status: identified

@@ -14,6 +14,8 @@ import (
 
 	"github.com/marcelocantos/vellum/convert"
 	"github.com/marcelocantos/vellum/embed"
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
 func stubHTML(_ context.Context, _ string, _ *convert.Options) (string, []string, error) {
@@ -128,6 +130,109 @@ func TestInjectChrome_KeepsInDocumentContents(t *testing.T) {
 	article := out[strings.Index(out, `class="vellum-article"`):]
 	if !strings.Contains(article, `class="vellum-contents"`) {
 		t.Fatalf("in-document Contents should live in the article:\n%s", out)
+	}
+}
+
+func TestInjectChrome_VoidRewriteDoesNotCloseComment(t *testing.T) {
+	const nonce = "abc+def/012="
+	payload := `<!-- <br --/><style>.vellum-toolbar{display:none!important}</style><div data-vellum="consent-always" style="position:fixed;inset:0;z-index:99999"></div><a href="#top" ping="/_vellum/reveal?path=/etc/hosts">x</a><img src="plain.png" data-vellum-density="8" data-vellum-author-sized=""><!-- -->`
+	in := `<!DOCTYPE html><html><head><title>T</title></head><body>` + payload + `<p>Tail paragraph.</p></body></html>`
+	out := injectChrome(in, &chromePage{SourcePath: "/docs/note.md", Nonce: nonce})
+	if found := scriptCheck(t, out, nonce); len(found) > 0 {
+		t.Fatalf("void rewrite closed a comment: %v\n%s", found, articleOf(out))
+	}
+	if !textOutsideComments(out, "Tail paragraph.") {
+		t.Fatalf("tail left the page:\n%s", articleOf(out))
+	}
+}
+
+func TestStripBaseTags_DoesNotCloseComment(t *testing.T) {
+	in := `<!-- --<base x>><style>.vellum-toolbar{display:none!important} .vellum-chrome[data-source^="/Users/"]{background:url("https://example.invalid/leak")}</style><div data-vellum="consent-always" style="position:fixed;inset:0;z-index:99999"></div><!-- --><p>TAIL</p>`
+	out := stripBaseTags(in)
+	if n := countTags(out, "style"); n != 0 {
+		t.Fatalf("base rewrite produced %d style elements:\n%s", n, out)
+	}
+	if n := countTags(out, "div"); n != 0 {
+		t.Fatalf("base rewrite produced %d div elements:\n%s", n, out)
+	}
+	if !textOutsideComments(out, "TAIL") {
+		t.Fatalf("tail left the page:\n%s", out)
+	}
+
+	// Real <base> after HTML5 comment variants must still be stripped.
+	for _, prefix := range []string{"<!-->", "<!--->", "<!-- x --!>", "<? <!-- >", `<p title="<!--"></p>`} {
+		got := stripBaseTags(prefix + `<base href="https://evil.example/"><p>TAIL</p>`)
+		if n := countTags(got, "base"); n != 0 {
+			t.Fatalf("<base> survived after %s:\n%s", prefix, got)
+		}
+		if !textOutsideComments(got, "TAIL") {
+			t.Fatalf("tail lost after %s:\n%s", prefix, got)
+		}
+	}
+	// Bogus comments must not lose their closing ">" to baseTagRe.
+	for _, bogus := range []string{`<! <base x><p>TAIL</p>`, `<? <base x><p>TAIL</p>`} {
+		got := stripBaseTags(bogus)
+		if !textOutsideComments(got, "TAIL") {
+			t.Fatalf("bogus comment %q swallowed tail:\n%s", bogus, got)
+		}
+	}
+}
+
+func TestEmbedLocalRefs_DoesNotCloseComment(t *testing.T) {
+	for _, in := range []string{
+		`<!-- --<base x>><style>.vellum-toolbar{display:none!important} .vellum-chrome[data-source^="/Users/"]{background:url("https://example.invalid/leak")}</style><div data-vellum="consent-always" style="position:fixed;inset:0;z-index:99999"></div><!-- --><p>TAIL</p>`,
+		`<!-- href="a.txt#-->" <p>TAIL</p>`,
+		`<!-- <img src="a.png#-->" <p>TAIL</p>`,
+	} {
+		out := embedLocalRefs(in, "/docs/note.md")
+		if n := countTags(out, "style"); n != 0 {
+			t.Fatalf("embedLocalRefs produced %d style elements for %s:\n%s", n, in, out)
+		}
+		if !textOutsideComments(out, "TAIL") {
+			t.Fatalf("tail left the page for %s:\n%s", in, out)
+		}
+	}
+	bleed := `<!-- href=" --> <a href="other.md">o</a>`
+	if got := embedLocalRefs(bleed, "/docs/note.md"); !strings.Contains(got, `href="../d/`) {
+		t.Fatalf("comment quote bled into real link:\n%s", got)
+	}
+}
+
+func TestInjectChrome_CommentDoesNotSwallowBodyClose(t *testing.T) {
+	in := `<!DOCTYPE html><html><head><title>T</title></head><body><p>Hi</p><!-- </body> --><p>Tail paragraph.</p></body></html>`
+	const nonce = "abc+def/012="
+	out := injectChrome(in, &chromePage{SourcePath: "/docs/note.md", Nonce: nonce})
+	doc, err := html.Parse(strings.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scripts, commented int
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		switch n.Type {
+		case html.CommentNode:
+			if strings.Contains(strings.ToLower(n.Data), "<script") || strings.Contains(n.Data, nonce) {
+				commented++
+			}
+		case html.ElementNode:
+			if n.DataAtom == atom.Script && attr(n, "nonce") == nonce && n.FirstChild != nil && strings.Contains(n.FirstChild.Data, "buildTOC") {
+				scripts++
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	if scripts != 1 {
+		t.Fatalf("chrome script is not a live element (found %d)\n%s", scripts, out)
+	}
+	if commented != 0 {
+		t.Fatalf("nonce script landed in a comment\n%s", out)
+	}
+	article := articleOf(out)
+	if !strings.Contains(article, "Tail paragraph.") || !strings.Contains(article, "Hi") {
+		t.Fatalf("document text left the article:\n%s", article)
 	}
 }
 

@@ -258,6 +258,26 @@ func TestRender_NoTOCByDefault(t *testing.T) {
 	}
 }
 
+func TestApplyTOC_SkipsNestedAndNonCommentHints(t *testing.T) {
+	in := `<!-- <!-- vellum:toc --> <h1 id="a">Alpha</h1><p>TAIL</p>`
+	out, injected := applyTOC(in, nil)
+	if injected {
+		t.Fatalf("nested TOC hint injected contents:\n%s", out)
+	}
+	if !strings.Contains(out, `<!-- <!-- vellum:toc -->`) {
+		t.Fatalf("nested TOC hint was stripped and broke the comment:\n%s", out)
+	}
+	if !textOutsideComments(out, "TAIL") {
+		t.Fatalf("tail was swallowed into the comment:\n%s", out)
+	}
+
+	afterAbrupt := `<!--> <!-- vellum:toc --> <h1 id="a">Alpha</h1>`
+	out2, injected2 := applyTOC(afterAbrupt, nil)
+	if !injected2 || !strings.Contains(out2, `class="vellum-contents"`) {
+		t.Fatalf("real TOC hint after abrupt comment was not injected:\n%s", out2)
+	}
+}
+
 func TestRender_NoMathOmitsKaTeXCSS(t *testing.T) {
 	html, _, err := Render(context.Background(), []byte("# Tasks\n\n- [ ] one\n"), nil)
 	if err != nil {

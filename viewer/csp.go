@@ -44,9 +44,10 @@ func newNonce() string {
 }
 
 // documentCSP is the policy for a rendered document (and the page that
-// waits for a missing one). Images, fonts and styles may come from
-// anywhere a document links them (README badges, config fonts); scripts
-// and connections may not.
+// waits for a missing one). Images may come from anywhere a document
+// links them (README badges). Styles and fonts are the viewer's own:
+// a document stylesheet must not load a remote file. Scripts and
+// connections may not either.
 func documentCSP(r *http.Request, nonce string) string {
 	script := "'nonce-" + nonce + "'"
 	connect := "'self'"
@@ -55,41 +56,45 @@ func documentCSP(r *http.Request, nonce string) string {
 		if r.TLS != nil {
 			scheme, ws = "https://", "wss://"
 		}
-		// A path source admits the editor bundle and its chunks, and
-		// nothing else on this origin.
+		// Only this path can supply the editor bundle and its chunks.
 		script += " " + scheme + host + ChromeEditorPrefix
 		connect += " " + ws + host
-	} else {
-		// No host-source can name this origin (an IPv6 literal); fall
-		// back to the whole origin for the editor bundle.
-		script += " 'self'"
 	}
 	return "default-src 'none'" +
 		"; script-src " + script +
-		"; style-src 'self' 'unsafe-inline' https:" +
+		"; style-src 'self' 'unsafe-inline'" +
 		"; img-src * data: blob:" +
-		"; font-src 'self' data: https:" +
+		"; font-src 'self' data:" +
 		"; connect-src " + connect +
-		"; base-uri 'self'" +
+		"; object-src 'none'" +
+		"; base-uri 'none'" +
 		"; form-action 'none'" +
 		"; frame-ancestors 'none'"
 }
 
 // cspHost is r.Host rebuilt from parts known to be safe inside a header
 // value (localRequestAllowed has already required a loopback name or IP):
-// "localhost" or an IPv4 literal, and a numeric port. Anything else
-// returns "".
+// "localhost", an IPv4 literal, or an IPv6 literal in brackets, and a
+// numeric port. Anything else returns "".
 func cspHost(r *http.Request) string {
 	host, port, err := net.SplitHostPort(r.Host)
 	if err != nil {
 		host, port = r.Host, ""
+		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+			host = host[1 : len(host)-1]
+		}
 	}
 	if !strings.EqualFold(host, "localhost") {
 		ip := net.ParseIP(host)
-		if ip == nil || ip.To4() == nil {
+		if ip == nil {
 			return ""
 		}
-		host = ip.String()
+		if ip.To4() == nil {
+			// A host-source names an IPv6 address in brackets.
+			host = "[" + ip.String() + "]"
+		} else {
+			host = ip.String()
+		}
 	} else {
 		host = "localhost"
 	}

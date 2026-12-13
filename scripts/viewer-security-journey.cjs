@@ -104,6 +104,23 @@ function payloadDoc(beacon) {
     "",
     "</body></html><script>" + hit("after-body") + "</script>",
     "",
+    "<!-- </body> -->",
+    "",
+    '<svg><style>@import url("' + beacon + '/import.css"); .vellum-toolbar{display:none!important} .vellum-chrome[data-source^="/"]{background:url("' + beacon + '/exfil")}</style></svg>',
+    "",
+    '<svg id="overlay" style="position:fixed;inset:0;width:100vw;height:100vh;z-index:99999"></svg>',
+    "",
+    '<svg data-vellum="consent-always" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>',
+    "",
+    '<svg><foreignObject width="120" height="24"><a id="pinglink" href="#top" ping="' + beacon + '/ping">ping</a></foreignObject></svg>',
+    "",
+    '<div id="vellum-consent"></div>',
+    '<div id="vellum-editor"></div>',
+    "",
+    '<svg><use href="sibling.svg#id"></use></svg>',
+    "",
+    '<svg><a href="https://example.com"><set attributeName="target" to="_top"/><text>top</text></a></svg>',
+    "",
     "Tail paragraph.",
     "",
   ];
@@ -115,8 +132,10 @@ function featureDoc() {
     "# Features",
     "",
     "Inline math $e^{i\\pi} + 1 = 0$ and more.",
+    "Fraction $\\frac{1}{2}$.",
     "",
     "```mermaid",
+    "%%{initialize: {'theme': 'forest'}}%%",
     "graph TD",
     "  A --> B",
     "```",
@@ -138,10 +157,9 @@ function featureDoc() {
     "",
     "## Drawing",
     "",
-    '<svg id="drawing" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 60" width="400" onload="window.__pwned=\'svg-onload\'">' +
-      "<style>.box { fill: rgb(10, 20, 30) }</style>" +
+      '<svg id="drawing" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 60" width="400" onload="window.__pwned=\'svg-onload\'">' +
       '<defs><linearGradient id="grad"><stop offset="0" stop-color="#fff"/></linearGradient></defs>' +
-      '<rect class="box" id="drawn-box" width="80" height="30"/>' +
+      '<rect class="box" id="drawn-box" width="80" height="30" fill="rgb(10, 20, 30)"/>' +
       '<a xlink:href="https://example.com/svc"><text id="drawn-text" x="10" y="45">Service label</text></a>' +
       '<a id="hijack" href="#x"><set attributeName="href" to="javascript:window.__pwned=\'svg-set\'"/><text x="100" y="45">x</text></a>' +
       '<foreignObject x="100" y="0" width="100" height="30"><div xmlns="http://www.w3.org/1999/xhtml" id="drawn-label">wrapped label<img src="x" onerror="window.__pwned=\'svg-fo\'"></div></foreignObject>' +
@@ -242,7 +260,10 @@ const PNG = Buffer.from(
       pwned: window.__pwned || null,
       jsLinks: Array.from(document.querySelectorAll("a[href]")).filter((a) => /^\s*(javascript|data|vbscript):/i.test(a.getAttribute("href"))).length,
       toolbarVisible: getComputedStyle(document.querySelector(".vellum-toolbar")).display !== "none",
-      overlay: Array.from(document.querySelectorAll(".vellum-article div")).some((d) => getComputedStyle(d).position === "fixed"),
+      overlay: Array.from(document.querySelectorAll(".vellum-article div, .vellum-article svg")).some((d) => getComputedStyle(d).position === "fixed"),
+      forged: document.querySelector('.vellum-article [data-vellum], .vellum-article [ping], .vellum-article use[href*="sibling"]') !== null,
+      consentIsChrome: document.getElementById("vellum-consent")?.getAttribute("role") === "dialog",
+      liveChromeScript: Array.from(document.scripts).some((s) => s.nonce && s.textContent.includes("buildTOC")),
       iframes: document.querySelectorAll(".vellum-article iframe, .vellum-article object, .vellum-article embed").length,
       base: document.baseURI,
       tail: document.body.textContent.includes("Tail paragraph."),
@@ -253,6 +274,9 @@ const PNG = Buffer.from(
     check(state.jsLinks === 0, state.jsLinks + " script-URL links survived");
     check(state.toolbarVisible, "a document style hid the viewer toolbar");
     check(!state.overlay, "a document element is position:fixed over the viewer");
+    check(!state.forged, "a document forged a viewer control, ping or external use");
+    check(state.consentIsChrome, "a document id shadowed the consent dialog");
+    check(state.liveChromeScript, "the chrome script is not a live element");
     check(state.iframes === 0, "embedded frames survived");
     check(state.base.startsWith(origin + "/"), "document changed the base URL to " + state.base);
     check(state.tail, "content after the payloads was lost");
@@ -289,7 +313,16 @@ const PNG = Buffer.from(
     await page.goto(origin + features);
     await page.waitForSelector(".vellum-article h1");
     await page.waitForFunction(() => document.querySelector(".vellum-article .katex"), null, { timeout: 30000 });
+    const fraction = page.locator(".vellum-article .katex .mfrac").first();
+    const [numeratorTop, denominatorTop] = await fraction.evaluate((node) =>
+      ["1", "2"].map((digit) => Array.from(node.querySelectorAll(".mord"))
+        .find((span) => span.childElementCount === 0 && span.textContent === digit)
+        .getBoundingClientRect().top));
+    check(numeratorTop < denominatorTop, "KaTeX did not lay out the numerator above the denominator");
     await page.waitForFunction(() => document.querySelector(".vellum-article .mermaid-svg svg"), null, { timeout: 60000 });
+    const forestNode = page.locator(".vellum-article .mermaid-svg svg .node rect").first();
+    check(await forestNode.evaluate((node) => getComputedStyle(node).fill) === "rgb(205, 228, 152)",
+      "the rendered diagram lost its forest node fill");
     const theme0 = await page.evaluate(() => document.documentElement.dataset.vellumTheme);
     await page.click('[data-vellum="theme"]');
     const theme1 = await page.evaluate(() => document.documentElement.dataset.vellumTheme);
@@ -437,7 +470,7 @@ const PNG = Buffer.from(
     if (drawing) {
       check(drawing.ns === "http://www.w3.org/2000/svg", "the inline drawing is not SVG: " + drawing.ns);
       check(drawing.width === 400, "the inline SVG is " + drawing.width + "px wide, want 400");
-      check(drawing.boxFill === "rgb(10, 20, 30)", "the drawing's own <style> did not apply: " + drawing.boxFill);
+      check(drawing.boxFill === "rgb(10, 20, 30)", "the drawing's fill did not apply: " + drawing.boxFill);
       check(drawing.textWidth > 20, "the drawing's text did not lay out: " + drawing.textWidth);
       check(drawing.textLink === "https://example.com/svc", "the drawing's link was lost: " + drawing.textLink);
       check(drawing.labelHeight > 0, "the foreignObject label did not lay out");

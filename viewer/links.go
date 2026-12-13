@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/marcelocantos/vellum/convert"
 )
 
 // hrefAttrRe matches href="..." / href='...' in HTML (attribute order flexible
@@ -19,11 +21,11 @@ var hrefAttrRe = regexp.MustCompile(`(?i)(\bhref\s*=\s*)(["'])([^"']*)(["'])`)
 // rewriteMarkdownHrefs rewrites relative .md / .markdown hrefs in html so they
 // point at same-origin view-server URLs for the resolved absolute path.
 // Fragments (#section) are preserved. Absolute http(s)/mailto/etc. links and
-// non-Markdown targets are left unchanged.
+// non-Markdown targets are left unchanged. Text inside comments is skipped.
 func rewriteMarkdownHrefs(html, sourcePath, origin string) string {
 	dir := filepath.Dir(sourcePath)
 	origin = strings.TrimRight(origin, "/")
-	return hrefAttrRe.ReplaceAllStringFunc(html, func(m string) string {
+	return convert.ReplaceOutsideComments(html, hrefAttrRe, func(m string) string {
 		sub := hrefAttrRe.FindStringSubmatch(m)
 		if len(sub) != 5 {
 			return m
@@ -86,30 +88,14 @@ func splitFragment(s string) (path, frag string) {
 	return s, ""
 }
 
-var baseHrefRe = regexp.MustCompile(`(?i)(<base\s+[^>]*\bhref\s*=\s*)(["'])([^"']*)(["'])`)
-
-// ensureBaseHref sets or replaces the first <base href> in html.
-func ensureBaseHref(html, base string) string {
-	if baseHrefRe.MatchString(html) {
-		replaced := false
-		return baseHrefRe.ReplaceAllStringFunc(html, func(m string) string {
-			if replaced {
-				return m
-			}
-			replaced = true
-			sub := baseHrefRe.FindStringSubmatch(m)
-			if len(sub) != 5 {
-				return m
-			}
-			return sub[1] + sub[2] + base + sub[4]
-		})
-	}
-	lower := strings.ToLower(html)
-	if i := strings.Index(lower, "<head>"); i >= 0 {
-		ins := i + len("<head>")
-		return html[:ins] + `<base href="` + base + `">` + html[ins:]
-	}
-	return `<base href="` + base + `">` + html
+// stripBaseTags removes every <base> element. The document policy is
+// base-uri 'none', so a base element is refused and reported as a
+// violation. Relative URLs resolve against the document URL, which is
+// the same directory a directory base would name. A <base> written only
+// inside a comment is not an element and is left alone: deleting it
+// would close the comment early.
+func stripBaseTags(page string) string {
+	return convert.ReplaceOutsideComments(page, baseTagRe, func(string) string { return "" })
 }
 
 // pathURL encodes an absolute filesystem path as a URL path (leading slash,
@@ -145,14 +131,16 @@ var anchorTagRe = regexp.MustCompile(`(?is)<(?:a|area)\b[^>]*>`)
 var tagHrefRe = regexp.MustCompile(`(?i)(\s(?:xlink:)?href\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
 
 // rewriteFragmentHrefs prefixes every fragment-only link (href="#id")
-// with docPath, the document's own URL path, so it resolves to the page
-// itself rather than against <base href> (the source directory). docPath
+// with docPath, the document's own URL path, so it names this page.
+// docPath
 // is a URL path ("/a/b%20c/note.md"); it is HTML-escaped into the
 // attribute. The fragment is kept exactly as written: it is already in
 // attribute form and matches the heading id the browser looks for.
+// A link written only inside a comment is not rewritten: changing it
+// would remove the comment's closing ">".
 func rewriteFragmentHrefs(page, docPath string) string {
 	prefix := html.EscapeString(docPath)
-	return anchorTagRe.ReplaceAllStringFunc(page, func(tag string) string {
+	return convert.ReplaceOutsideComments(page, anchorTagRe, func(tag string) string {
 		return tagHrefRe.ReplaceAllStringFunc(tag, func(attr string) string {
 			sub := tagHrefRe.FindStringSubmatch(attr)
 			if len(sub) != 5 {

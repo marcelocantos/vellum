@@ -508,12 +508,10 @@ func (s *Server) serveMarkdown(w http.ResponseWriter, r *http.Request, absPath s
 	} else {
 		origin := requestOrigin(r)
 		page = rewriteMarkdownHrefs(page, absPath, origin)
-		// The <base> below points at the source directory (for relative images
-		// and links), which would also capture fragment-only hrefs: [x](#id)
-		// would navigate to the directory. Pin them to this document's URL.
+		// Fragment-only hrefs name this document. Relative images and links
+		// resolve against the document URL; there is no <base> (base-uri 'none').
 		page = rewriteFragmentHrefs(page, documentURLPath(r))
-		// Ensure <base> matches this request's origin (cache may predate a port change).
-		page = ensureBaseHref(page, origin+pathURL(filepath.Dir(absPath))+"/")
+		page = stripBaseTags(page)
 	}
 	// First paint waits on text only: the cached page is a shell whose
 	// Mermaid diagrams and math are placeholders that chrome.js fills from
@@ -629,10 +627,8 @@ func requestOrigin(r *http.Request) string {
 func (s *Server) renderMarkdown(ctx context.Context, absInput string, src, prefix []byte, cachePath string) ([]byte, error) {
 	s.ConvertCount.Add(1)
 	cOpts := s.convertOptions()
-	// Placeholder base; rewritten per-response in serveMarkdown.
 	cOpts.HeadExtra = `<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">` + "\n" +
-		`<meta http-equiv="Pragma" content="no-cache">` + "\n" +
-		`<base href="about:blank">`
+		`<meta http-equiv="Pragma" content="no-cache">` + "\n"
 
 	var (
 		html string

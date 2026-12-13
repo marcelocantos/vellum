@@ -42,27 +42,86 @@ type tocItem struct {
 // The hint wins for placement. Returns the (possibly unchanged) body and
 // whether a Contents block was injected.
 func applyTOC(body string, style *Style) (string, bool) {
-	loc := tocHintRe.FindStringIndex(body)
-	want := loc != nil || style.TOCOn()
+	hints := findTOCHints(body)
+	want := len(hints) > 0 || style.TOCOn()
 	if !want {
 		return body, false
 	}
 
 	heads := collectHeadings(body, tocMaxLevel)
 	if len(heads) == 0 {
-		if loc != nil {
-			return tocHintRe.ReplaceAllString(body, ""), false
+		if len(hints) > 0 {
+			return replaceTOCHints(body, hints, ""), false
 		}
 		return body, false
 	}
 
 	block := renderTOC(heads)
-	if loc != nil {
-		body = body[:loc[0]] + block + body[loc[1]:]
-		body = tocHintRe.ReplaceAllString(body, "")
-		return body, true
+	if len(hints) > 0 {
+		return replaceTOCHints(body, hints, block), true
 	}
 	return block + body, true
+}
+
+// findTOCHints returns the byte spans of genuine TOC hint comments (and
+// any enclosing <p>…</p>). A copy nested inside a larger comment, an
+// attribute, rawtext, or CDATA is not a comment token of its own and is
+// ignored so it cannot be stripped and corrupt the enclosing comment.
+func findTOCHints(body string) [][2]int {
+	matches := tocHintRe.FindAllStringIndex(body, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	comments, skipped := scanHTMLSpans(body)
+	var out [][2]int
+	for _, m := range matches {
+		lo, hi := m[0], m[1]
+		seg := body[lo:hi]
+		cStart := strings.Index(seg, "<!--")
+		cEnd := strings.LastIndex(seg, "-->")
+		if cStart < 0 || cEnd < cStart {
+			continue
+		}
+		clo, chi := lo+cStart, lo+cEnd+3
+		exact := false
+		for _, sp := range comments {
+			if sp[0] == clo && sp[1] == chi {
+				exact = true
+				break
+			}
+		}
+		if !exact {
+			continue
+		}
+		overlapsOther := false
+		for _, sp := range skipped {
+			if sp[0] == clo && sp[1] == chi {
+				continue
+			}
+			if lo < sp[1] && hi > sp[0] {
+				overlapsOther = true
+				break
+			}
+		}
+		if !overlapsOther {
+			out = append(out, [2]int{lo, hi})
+		}
+	}
+	return out
+}
+
+func replaceTOCHints(body string, hints [][2]int, firstRepl string) string {
+	var b strings.Builder
+	prev := 0
+	for i, h := range hints {
+		b.WriteString(body[prev:h[0]])
+		if i == 0 {
+			b.WriteString(firstRepl)
+		}
+		prev = h[1]
+	}
+	b.WriteString(body[prev:])
+	return b.String()
 }
 
 func collectHeadings(body string, maxLevel int) []tocHeading {

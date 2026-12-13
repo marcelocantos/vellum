@@ -219,12 +219,12 @@ func TestT3_LinkRequestOpensTheDocument(t *testing.T) {
 	}
 
 	// The page restates its script rule, with the nonce its scripts carry.
-	meta := regexp.MustCompile(`<head[^>]*><meta http-equiv="Content-Security-Policy" content="script-src 'nonce-([^']+)' 'strict-dynamic'; base-uri 'none'">`).FindStringSubmatch(page)
+	meta := regexp.MustCompile(`<head[^>]*><meta http-equiv="Content-Security-Policy" content="script-src 'nonce-([^']+)' 'strict-dynamic'; object-src 'none'; base-uri 'none'; form-action 'none'">`).FindStringSubmatch(page)
 	if meta == nil {
 		t.Fatalf("no script policy first in the head")
 	}
 	// A gateway that enforces a plugin's policy gets the same rule.
-	if got, want := resp.Header.Get(t3PolicyHeader), "script-src 'nonce-"+meta[1]+"' 'strict-dynamic'; base-uri 'none'"; got != want {
+	if got, want := resp.Header.Get(t3PolicyHeader), "script-src 'nonce-"+meta[1]+"' 'strict-dynamic'; object-src 'none'; base-uri 'none'; form-action 'none'"; got != want {
 		t.Errorf("%s = %q, want %q", t3PolicyHeader, got, want)
 	}
 	scripts := regexp.MustCompile(`<script[^>]*>`).FindAllString(page, -1)
