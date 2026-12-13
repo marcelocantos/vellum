@@ -236,6 +236,23 @@ type t3Link struct {
 	// Hover false: the card is a whole document, so it is shown on a
 	// click (or a declined activation), never for pointing at the link.
 	Hover bool `json:"hover"`
+	// Href, when the remote reader is on, is where a declined click
+	// leads: the document on the remote reader. T3 follows it on any
+	// client that is not at this machine (a phone), instead of opening
+	// the file as text.
+	Href string `json:"href,omitempty"`
+}
+
+// t3MarkdownLink is the one link pattern, rewritten to the remote reader
+// when that is configured.
+func (s *Server) t3MarkdownLink() t3Link {
+	link := t3Link{ID: t3LinkID, Glob: t3LinkGlob, Click: t3LinkClick}
+	if s.Remote != nil {
+		if _, _, err := s.Remote.validate(); err == nil {
+			link.Href = s.Remote.remoteTargetHref()
+		}
+	}
+	return link
 }
 
 func (s *Server) handleT3Plugin(w http.ResponseWriter, r *http.Request) {
@@ -254,7 +271,7 @@ func (s *Server) handleT3Plugin(w http.ResponseWriter, r *http.Request) {
 		ID:       T3PluginID,
 		Name:     T3PluginName,
 		Scopes:   []string{"links"},
-		Links:    []t3Link{{ID: t3LinkID, Glob: t3LinkGlob, Click: t3LinkClick}},
+		Links:    []t3Link{s.t3MarkdownLink()},
 	})
 }
 

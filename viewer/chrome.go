@@ -60,6 +60,9 @@ type chromePage struct {
 	// relative to the T3 listener's root, and it has no homepage link and
 	// no action that works on the machine the viewer runs on.
 	Embedded bool
+	// ReadOnly marks a page from the remote reader (remote.go): no editor,
+	// and task checkboxes do not toggle.
+	ReadOnly bool
 }
 
 // apiRoot is where the viewer's own routes are, as this page writes them.
@@ -325,10 +328,15 @@ func chromeOpen(page *chromePage) string {
 	}
 	fm := hint.FileManager()
 	actions := ""
+	if page.ReadOnly && page.Waiting {
+		attrs += ` data-readonly`
+	}
 	if page.Waiting {
 		// A waiting page has no file yet: nothing to edit, copy, print or
 		// reveal.
 		attrs += ` data-waiting="1"`
+	} else if page.ReadOnly {
+		attrs += ` data-readonly`
 	} else {
 		editor := page.apiRoot() + strings.TrimPrefix(editorEntryURL(), ChromePrefix)
 		attrs += ` data-editor="` + html.EscapeString(editor) + `"`

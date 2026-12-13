@@ -1180,3 +1180,21 @@ html[data-vellum-theme="system"] .vellum-theme-btn .vellum-icon-system {
     padding: 0;
   }
 }
+
+/* A remote image on the remote reader: a button that opens it on a tap,
+   so the page loads nothing from other servers. Its label wraps. */
+.vellum-view .vellum-remote-img {
+  display: inline-block;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font: inherit;
+  font-size: 0.9em;
+  color: var(--v-accent);
+  background: var(--v-bg-subtle);
+  border: 1px dashed var(--v-border-strong);
+  border-radius: 6px;
+  padding: 0.35em 0.6em;
+  cursor: pointer;
+}

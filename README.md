@@ -278,6 +278,42 @@ several machines. Restart the viewer after editing it
 link to, and show images from, any file in a listed folder. Documents
 still cannot run script.
 
+### Reading on a phone (remote reader)
+
+The viewer can also publish a read-only reader for your other devices, such
+as a phone on the same tailnet. It is off until you configure it:
+
+```yaml
+viewer:
+  remote:
+    url: https://mac.your-tailnet.ts.net:18749   # where your proxy publishes it
+    addr: 127.0.0.1:18749                        # loopback listener (default)
+    folders:                                     # the only folders it serves
+      - ~/work
+      - ~/.t3/userdata/attachments
+```
+
+Publish it to your tailnet only, never to the internet:
+
+```sh
+tailscale serve --bg --https=18749 http://127.0.0.1:18749   # not tailscale funnel
+```
+
+A document's address is `<url>/view?path=<absolute path>`. Links between
+documents and images inside the folders work; nothing else does. The reader
+only reads: no editor, task toggles, PDF, clipboard, MCP or homepage, and
+only GET and HEAD. It serves Markdown and images only, never a path that
+resolves (symlinks followed) outside its folders, and never one with a
+dot-named folder or file below a listed folder (`.git`, `.env`, `.ssh`). It
+accepts only its published host name (or loopback). It makes no request
+on a document's behalf: the Mac fetches nothing a document names, and the
+page's policy lets the phone load images, fonts and styles only from the
+reader, so opening a document tells no one else. A remote image shows as a
+button you tap to open it. A folder may not be your
+home folder or `/`. With the reader on, the T3 Code plugin sends a tap on a
+Markdown link from another device (a phone) to the reader instead of T3
+showing the file as text; a click at this Mac still opens the browser here.
+
 Served folders are remembered (the newest 64) so open tabs survive a
 restart of the server. The same process hosts
 streamable HTTP MCP at `/mcp`. The server binds loopback only (override

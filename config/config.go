@@ -43,6 +43,20 @@ type Viewer struct {
 	// a leading "~" is the home folder. "/" serves everything. Without
 	// this the server serves only folders a document was opened from.
 	Folders []string `yaml:"folders,omitempty"`
+	// Remote turns on the read-only remote reader (see viewer.RemoteReader).
+	Remote *Remote `yaml:"remote,omitempty"`
+}
+
+// Remote is the remote reader's configuration. It is on only when URL and
+// at least one folder are set.
+type Remote struct {
+	// URL is where a proxy the user runs (tailscale serve) publishes the
+	// reader, such as https://mac.tailnet.ts.net:18749.
+	URL string `yaml:"url,omitempty"`
+	// Addr is the loopback address the reader listens on.
+	Addr string `yaml:"addr,omitempty"`
+	// Folders are the only folders it serves; "~" is the home folder.
+	Folders []string `yaml:"folders,omitempty"`
 }
 
 // homePrefix is how a configured path names the home folder.
@@ -56,19 +70,31 @@ func (c *Config) ViewerFolders() ([]string, error) {
 	if c.Viewer == nil {
 		return nil, nil
 	}
+	return absFolders("viewer.folders", c.Viewer.Folders)
+}
+
+// RemoteFolders returns Viewer.Remote.Folders like ViewerFolders.
+func (c *Config) RemoteFolders() ([]string, error) {
+	if c.Viewer == nil || c.Viewer.Remote == nil {
+		return nil, nil
+	}
+	return absFolders("viewer.remote.folders", c.Viewer.Remote.Folders)
+}
+
+func absFolders(key string, folders []string) ([]string, error) {
 	var out []string
-	for _, f := range c.Viewer.Folders {
+	for _, f := range folders {
 		p := strings.TrimSpace(f)
 		rest, tilde := strings.CutPrefix(p, homePrefix)
 		if tilde && (rest == "" || rest[0] == '/' || rest[0] == filepath.Separator) {
 			home, err := os.UserHomeDir()
 			if err != nil {
-				return nil, fmt.Errorf("viewer.folders: %q: %w", f, err)
+				return nil, fmt.Errorf("%s: %q: %w", key, f, err)
 			}
 			p = filepath.Join(home, rest)
 		}
 		if !filepath.IsAbs(p) {
-			return nil, fmt.Errorf("viewer.folders: %q is not an absolute path", f)
+			return nil, fmt.Errorf("%s: %q is not an absolute path", key, f)
 		}
 		out = append(out, filepath.Clean(p))
 	}

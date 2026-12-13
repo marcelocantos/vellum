@@ -1971,7 +1971,13 @@
   } catch (e) {}
   startWatch();
 
-  if (article) {
+  // A remote reader page (data-readonly) cannot change the file: its task
+  // checkboxes show their state and do not toggle.
+  if (article && chrome.hasAttribute("data-readonly")) {
+    article.querySelectorAll("input[type=checkbox][data-task-index]").forEach(function (box) {
+      box.disabled = true;
+    });
+  } else if (article) {
     // Only the checkbox itself toggles. Label text stays selectable and
     // does not synthesize a click onto the input.
     article.addEventListener("change", function (ev) {
@@ -2163,7 +2169,17 @@
     }
   }
 
-  if (article) {
+  // A remote reader page measures nothing (the reader fetches no URL a
+  // document names); its remote images are buttons that open on a tap.
+  if (article && chrome.hasAttribute("data-readonly")) {
+    article.querySelectorAll("button.vellum-remote-img[data-remote-src]").forEach(function (btn) {
+      btn.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        window.open(btn.getAttribute("data-remote-src"), "_blank", "noopener,noreferrer");
+      });
+    });
+  } else if (article) {
     const rasters = [];
     article.querySelectorAll("img[data-vellum-fit-pending]").forEach(function (img) {
       if (img.hasAttribute("data-vellum-raster-fit-pending")) rasters.push(img);

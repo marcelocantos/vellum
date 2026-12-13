@@ -239,6 +239,9 @@ func (s *Server) confine(p string) (dir, rel string, err error) {
 		if err != nil {
 			continue
 		}
+		if s.noDotted && dottedBelow(rel) {
+			return "", "", errOutsideRoots
+		}
 		return dir, rel, nil
 	}
 	return "", "", errOutsideRoots
