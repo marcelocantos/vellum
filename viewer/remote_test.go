@@ -202,7 +202,7 @@ func TestRemote_ConfigRefusesBroadOrBadSettings(t *testing.T) {
 }
 
 func TestT3_ProbeRewritesLinksToTheRemoteReader(t *testing.T) {
-	s := &Server{Remote: &RemoteReader{URL: testRemoteURL, Folders: []string{"/srv/docs"}}}
+	s := &Server{Remote: &RemoteReader{URL: testRemoteURL, Folders: []string{t.TempDir()}}}
 	ts := httptest.NewServer(s.T3Handler())
 	defer ts.Close()
 	resp, err := http.Get(ts.URL + T3PluginPath)
