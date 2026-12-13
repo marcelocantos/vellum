@@ -305,7 +305,11 @@ only reads: no editor, task toggles, PDF, clipboard, MCP or homepage, and
 only GET and HEAD. It serves Markdown and images only, never a path that
 resolves (symlinks followed) outside its folders, and never one with a
 dot-named folder or file below a listed folder (`.git`, `.env`, `.ssh`). It
-accepts only its published host name (or loopback). A folder may not be your
+accepts only its published host name (or loopback). It makes no request
+on a document's behalf: the Mac fetches nothing a document names, and the
+page's policy lets the phone load images, fonts and styles only from the
+reader, so opening a document tells no one else. A remote image shows as a
+button you tap to open it. A folder may not be your
 home folder or `/`. With the reader on, the T3 Code plugin sends a tap on a
 Markdown link from another device (a phone) to the reader instead of T3
 showing the file as text; a click at this Mac still opens the browser here.

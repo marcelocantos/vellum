@@ -2169,7 +2169,17 @@
     }
   }
 
-  if (article) {
+  // A remote reader page measures nothing (the reader fetches no URL a
+  // document names); its remote images are buttons that open on a tap.
+  if (article && chrome.hasAttribute("data-readonly")) {
+    article.querySelectorAll("button.vellum-remote-img[data-remote-src]").forEach(function (btn) {
+      btn.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        window.open(btn.getAttribute("data-remote-src"), "_blank", "noopener,noreferrer");
+      });
+    });
+  } else if (article) {
     const rasters = [];
     article.querySelectorAll("img[data-vellum-fit-pending]").forEach(function (img) {
       if (img.hasAttribute("data-vellum-raster-fit-pending")) rasters.push(img);

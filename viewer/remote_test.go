@@ -12,7 +12,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -187,6 +189,9 @@ func TestRemote_OnlyReadsAndOnlyForItsHost(t *testing.T) {
 
 func TestRemote_ConfigRefusesBroadOrBadSettings(t *testing.T) {
 	home, _ := os.UserHomeDir()
+	toHome := filepath.Join(t.TempDir(), "home-link")
+	toRoot := filepath.Join(t.TempDir(), "root-link")
+	links := os.Symlink(home, toHome) == nil && os.Symlink(string(filepath.Separator), toRoot) == nil
 	for name, rr := range map[string]RemoteReader{
 		"no folders":  {URL: testRemoteURL},
 		"home":        {URL: testRemoteURL, Folders: []string{home}},
@@ -195,6 +200,9 @@ func TestRemote_ConfigRefusesBroadOrBadSettings(t *testing.T) {
 		"path in url": {URL: testRemoteURL + "/x", Folders: []string{"/srv/docs"}},
 		"no scheme":   {URL: "mac.example", Folders: []string{"/srv/docs"}},
 	} {
+		if strings.HasPrefix(name, "link") && !links {
+			continue
+		}
 		if _, _, err := rr.validate(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
@@ -216,5 +224,69 @@ func TestT3_ProbeRewritesLinksToTheRemoteReader(t *testing.T) {
 	}
 	if len(probe.Links) != 1 || probe.Links[0].Href != testRemoteURL+"/view?path={url}" || probe.Links[0].Click != "activate" {
 		t.Fatalf("links %+v", probe.Links)
+	}
+}
+
+// TestRemote_NoRequestOnADocumentsBehalf: a document full of references to
+// another server makes the reader fetch nothing, and the page's policy
+// lets the phone load nothing from there either. A remote image becomes a
+// button that opens it only when tapped.
+func TestRemote_NoRequestOnADocumentsBehalf(t *testing.T) {
+	var hits atomic.Int64
+	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "image/svg+xml")
+		_, _ = io.WriteString(w, `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>`)
+	}))
+	defer attacker.Close()
+	f := newRemoteFixture(t)
+	a := attacker.URL
+	doc := filepath.Join(f.root, "tracker.md")
+	body := "# Tracker\n\n" +
+		"![pixel](" + a + "/pixel.png)\n\n" +
+		"![diagram](" + a + "/diagram.svg)\n\n" +
+		"[![badge](" + a + "/badge.svg)](" + a + "/project)\n\n" +
+		"<img src=\"" + a + "/raw.svg\" alt=\"raw\">\n\n" +
+		"<img src=\"//" + strings.TrimPrefix(a, "http://") + "/relproto.png\">\n\n" +
+		"<p style=\"background:url(" + a + "/bg.png)\">styled</p>\n\n" +
+		"<svg><image href=\"" + a + "/inline.png\"/></svg>\n\n" +
+		"[a link](" + a + "/page)\n"
+	if err := os.WriteFile(doc, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resp, page := f.do(t, http.MethodGet, "/d/"+t3Token(doc), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("page: status %d", resp.StatusCode)
+	}
+	// What chrome.js would ask for on its own: a measurement of each image.
+	for _, src := range []string{a + "/diagram.svg", a + "/badge.svg", a + "/raw.svg"} {
+		r, _ := f.do(t, http.MethodGet, ChromeSVGFitPath+"?path="+url.QueryEscape(doc)+"&src="+url.QueryEscape(src), nil)
+		if r.StatusCode == http.StatusOK {
+			t.Errorf("svg-fit is served by the remote reader")
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("the reader made %d requests to a server the document names", n)
+	}
+	policy := resp.Header.Get(cspHeader)
+	for _, want := range []string{"default-src 'none'", "img-src 'self' data:", "font-src 'self' data:", "connect-src 'self'", "style-src 'self' 'unsafe-inline'"} {
+		if !strings.Contains(policy, want) {
+			t.Errorf("policy %q lacks %q", policy, want)
+		}
+	}
+	for _, refused := range []string{"*", "http:", "https:", "ws:", "wss:", "blob:", "127.0.0.1"} {
+		if strings.Contains(policy, refused) {
+			t.Errorf("policy %q admits %q", policy, refused)
+		}
+	}
+	host := strings.TrimPrefix(a, "http://")
+	if regexp.MustCompile(`(?i)<img\b[^>]*\bsrcs?e?t?\s*=\s*["'][^"']*` + regexp.QuoteMeta(host)).MatchString(page) {
+		t.Errorf("an <img> still loads from %s", host)
+	}
+	if got := strings.Count(page, `class="vellum-remote-img"`); got != 5 {
+		t.Errorf("%d remote-image buttons, want 5", got)
+	}
+	if !strings.Contains(page, `data-remote-src="`+a+`/pixel.png"`) || !strings.Contains(page, "Image from 127.0.0.1: pixel") {
+		t.Errorf("the pixel's button does not name the image and its server")
 	}
 }

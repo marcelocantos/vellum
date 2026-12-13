@@ -7,14 +7,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
+	"github.com/marcelocantos/vellum/convert"
 	"github.com/marcelocantos/vellum/embed"
 )
 
@@ -32,6 +35,12 @@ import (
 //     begins with a dot is served (.git, .env, .ssh, .claude ...).
 //   - The Host header must be the published URL's host (or loopback, for
 //     a check on this machine), so a rebound DNS name cannot reach it.
+//   - Nothing makes a request on a document's behalf, from either end.
+//     The Mac fetches no URL a document names (no /_vellum/svg-fit, which
+//     measures remote SVGs), and the page's policy lets the phone load
+//     images, fonts and styles only from the reader itself
+//     (remoteDocumentCSP). A remote image becomes a button the reader
+//     taps to open it deliberately (remoteImagePlaceholders).
 //
 // Pages use the embedded page format (t3.go): a document is /d/<token>,
 // an image /f/<token>, and every URL in a page is relative, so the page
@@ -81,11 +90,22 @@ func (rr *RemoteReader) validate() (origin, host string, err error) {
 	if len(rr.Folders) == 0 {
 		return "", "", errors.New("remote reader has no folders")
 	}
+	// Compared resolved, so a symlink to the home folder or to / is
+	// refused like the folder itself.
 	home, _ := os.UserHomeDir()
+	if h, err := filepath.EvalSymlinks(home); err == nil {
+		home = h
+	}
 	for _, f := range rr.Folders {
 		clean := filepath.Clean(f)
-		if !filepath.IsAbs(clean) || filepath.Dir(clean) == clean || clean == filepath.Clean(home) {
-			return "", "", fmt.Errorf("remote reader folder %q: must be an absolute folder below the home folder or a filesystem root, not either itself", f)
+		if !filepath.IsAbs(clean) {
+			return "", "", fmt.Errorf("remote reader folder %q: must be absolute", f)
+		}
+		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+			clean = resolved
+		}
+		if filepath.Dir(clean) == clean || clean == filepath.Clean(home) {
+			return "", "", fmt.Errorf("remote reader folder %q: must be a folder below the home folder or a filesystem root, not either itself", f)
 		}
 	}
 	return u.Scheme + "://" + u.Host, u.Hostname(), nil
@@ -138,7 +158,6 @@ func (s *Server) RemoteHandler(origin, host string) http.Handler {
 	mux.HandleFunc(t3FilePrefix, s.handleRemoteFile)
 	mux.HandleFunc(ChromeWatchPath, s.handleWatch)
 	mux.HandleFunc(ChromeFragmentPath, s.handleFragment)
-	mux.HandleFunc(ChromeSVGFitPath, s.handleSVGFit)
 	mux.HandleFunc(ChromeFaviconPath, s.handleFavicon)
 	mux.Handle(ChromeKaTeXPrefix, http.StripPrefix(ChromeKaTeXPrefix, http.FileServerFS(embed.KaTeX())))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +171,7 @@ func (s *Server) RemoteHandler(origin, host string) http.Handler {
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-DNS-Prefetch-Control", "off")
 		w.Header().Set(cspHeader, lockdownCSP)
 		mux.ServeHTTP(w, r)
 	})
@@ -275,4 +295,55 @@ func (s *Server) serveRemote(ctx context.Context) {
 	}()
 	report("remote reader on http://" + ln.Addr().String() + ", published as " + origin + " for " + strings.Join(rr.Folders, ", "))
 	_ = srv.Serve(ln)
+}
+
+// remoteDocumentCSP is documentCSP for the remote reader: everything a
+// page loads comes from the reader or is inline data, so opening a
+// document tells no other server that it was opened.
+func remoteDocumentCSP(nonce string) string {
+	return "default-src 'none'" +
+		"; script-src 'nonce-" + nonce + "'" +
+		"; style-src 'self' 'unsafe-inline'" +
+		"; img-src 'self' data:" +
+		"; font-src 'self' data:" +
+		"; connect-src 'self'" +
+		"; media-src 'none'" +
+		"; object-src 'none'" +
+		"; base-uri 'none'" +
+		"; form-action 'none'" +
+		"; frame-ancestors 'none'"
+}
+
+var (
+	imgSrcAttrRe = regexp.MustCompile(`(?i)\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	imgAltAttrRe = regexp.MustCompile(`(?i)\balt\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+)
+
+// remoteImagePlaceholders replaces each image that names another server
+// with a button that opens it in a new tab when tapped (chrome.js), so
+// the image is fetched only when the reader asks for it. A button, not a
+// link: the image may already sit inside a link.
+func remoteImagePlaceholders(page string) string {
+	return convert.ReplaceOutsideComments(page, imgTagRe, func(tag string) string {
+		m := imgSrcAttrRe.FindStringSubmatch(tag)
+		if m == nil {
+			return tag
+		}
+		raw := html.UnescapeString(m[1] + m[2])
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Host == "" || (u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https") {
+			return tag
+		}
+		if u.Scheme == "" {
+			u.Scheme = "https"
+		}
+		label := "Image from " + u.Hostname()
+		if a := imgAltAttrRe.FindStringSubmatch(tag); a != nil {
+			if alt := strings.TrimSpace(html.UnescapeString(a[1] + a[2])); alt != "" {
+				label += ": " + alt
+			}
+		}
+		return `<button type="button" class="vellum-remote-img" data-remote-src="` + html.EscapeString(u.String()) +
+			`" title="` + html.EscapeString(u.String()) + `">` + html.EscapeString(label) + ` (tap to open)</button>`
+	})
 }

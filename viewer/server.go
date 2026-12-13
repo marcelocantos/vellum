@@ -517,8 +517,13 @@ func (s *Server) serveMarkdown(w http.ResponseWriter, r *http.Request, absPath s
 		servedStatus(w, r, err)
 		return
 	}
+	page := string(body)
+	if s.readOnly {
+		// The remote reader loads nothing from other servers (remote.go).
+		page = remoteImagePlaceholders(page)
+	}
 	// Before any pass that rewrites image URLs: it reads them as written.
-	page := s.fitFigures(string(body), absPath, embedded)
+	page = s.fitFigures(page, absPath, embedded)
 	if embedded {
 		page = embedLocalRefs(page, absPath)
 	} else {
@@ -541,7 +546,7 @@ func (s *Server) serveMarkdown(w http.ResponseWriter, r *http.Request, absPath s
 	// A cache-dir failure must not hide a document that is already rendered.
 	_ = s.noteRecent(absPath)
 
-	w.Header().Set(cspHeader, documentCSP(r, nonce))
+	w.Header().Set(cspHeader, s.pageCSP(r, nonce))
 	if embedded {
 		w.Header().Set(t3PolicyHeader, embeddedScriptPolicy(nonce))
 	}
@@ -555,12 +560,21 @@ func (s *Server) serveMarkdown(w http.ResponseWriter, r *http.Request, absPath s
 	_, _ = io.WriteString(w, page)
 }
 
+// pageCSP is the policy for a document page: documentCSP, or on the
+// remote reader remoteDocumentCSP.
+func (s *Server) pageCSP(r *http.Request, nonce string) string {
+	if s.readOnly {
+		return remoteDocumentCSP(nonce)
+	}
+	return documentCSP(r, nonce)
+}
+
 func (s *Server) serveMissingMarkdown(w http.ResponseWriter, r *http.Request, absPath string, embedded bool) {
 	name := html.EscapeString(filepath.Base(absPath))
 	doc := `<!DOCTYPE html><html><head><title>` + name + `</title></head><body><p>` + name + ` is not here yet. This page will show the document when the file appears.</p></body></html>`
 	nonce := newNonce()
 	page := injectChrome(doc, &chromePage{SourcePath: absPath, Nonce: nonce, Waiting: true, Embedded: embedded, ReadOnly: s.readOnly})
-	w.Header().Set(cspHeader, documentCSP(r, nonce))
+	w.Header().Set(cspHeader, s.pageCSP(r, nonce))
 	if embedded {
 		w.Header().Set(t3PolicyHeader, embeddedScriptPolicy(nonce))
 	}
