@@ -397,6 +397,13 @@ func runServeView(args []string) error {
 		}
 		srv.Log("always serving " + f + " (viewer.folders)")
 	}
+	if rc := cfg.Viewer; rc != nil && rc.Remote != nil && rc.Remote.URL != "" {
+		remoteFolders, err := cfg.RemoteFolders()
+		if err != nil {
+			return err
+		}
+		srv.Remote = &viewer.RemoteReader{URL: rc.Remote.URL, Addr: rc.Remote.Addr, Folders: remoteFolders}
+	}
 	switch t3Addr {
 	case t3AddrOff:
 	case "":

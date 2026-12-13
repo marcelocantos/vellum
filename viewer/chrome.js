@@ -1971,7 +1971,13 @@
   } catch (e) {}
   startWatch();
 
-  if (article) {
+  // A remote reader page (data-readonly) cannot change the file: its task
+  // checkboxes show their state and do not toggle.
+  if (article && chrome.hasAttribute("data-readonly")) {
+    article.querySelectorAll("input[type=checkbox][data-task-index]").forEach(function (box) {
+      box.disabled = true;
+    });
+  } else if (article) {
     // Only the checkbox itself toggles. Label text stays selectable and
     // does not synthesize a click onto the input.
     article.addEventListener("change", function (ev) {

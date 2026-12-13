@@ -54,6 +54,14 @@ type Server struct {
 	// shows documents inside its own window (see t3.go). ListenAndServe
 	// runs it beside the view listener and advertises it to T3.
 	T3Addr string
+	// Remote, when non-nil, runs the read-only remote reader beside the
+	// view listener (see remote.go).
+	Remote *RemoteReader
+	// readOnly and noDotted mark the remote reader's own Server: pages
+	// without editing, and nothing below a served folder whose resolved
+	// path has a dot-named component.
+	readOnly bool
+	noDotted bool
 	// Log, when non-nil, receives one-line notes about the T3 listener.
 	Log func(msg string)
 	// OpenURL, when non-nil, replaces the OS open for a link T3 says was
@@ -359,11 +367,19 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 			s.serveT3(t3Ctx)
 		}
 	}()
+	remoteDone := make(chan struct{})
+	go func() {
+		defer close(remoteDone)
+		if s.Remote != nil {
+			s.serveRemote(t3Ctx)
+		}
+	}()
 	// The discovery file is removed before this returns, so a stopped
 	// viewer is never left advertised.
 	defer func() {
 		stopT3()
 		<-t3Done
+		<-remoteDone
 	}()
 
 	select {
@@ -521,7 +537,7 @@ func (s *Server) serveMarkdown(w http.ResponseWriter, r *http.Request, absPath s
 	}
 	page = lazyLoadImages(page)
 	nonce := newNonce()
-	page = injectChrome(page, &chromePage{SourcePath: absPath, Nonce: nonce, Stamp: stamp, Embedded: embedded})
+	page = injectChrome(page, &chromePage{SourcePath: absPath, Nonce: nonce, Stamp: stamp, Embedded: embedded, ReadOnly: s.readOnly})
 	// A cache-dir failure must not hide a document that is already rendered.
 	_ = s.noteRecent(absPath)
 
@@ -543,7 +559,7 @@ func (s *Server) serveMissingMarkdown(w http.ResponseWriter, r *http.Request, ab
 	name := html.EscapeString(filepath.Base(absPath))
 	doc := `<!DOCTYPE html><html><head><title>` + name + `</title></head><body><p>` + name + ` is not here yet. This page will show the document when the file appears.</p></body></html>`
 	nonce := newNonce()
-	page := injectChrome(doc, &chromePage{SourcePath: absPath, Nonce: nonce, Waiting: true, Embedded: embedded})
+	page := injectChrome(doc, &chromePage{SourcePath: absPath, Nonce: nonce, Waiting: true, Embedded: embedded, ReadOnly: s.readOnly})
 	w.Header().Set(cspHeader, documentCSP(r, nonce))
 	if embedded {
 		w.Header().Set(t3PolicyHeader, embeddedScriptPolicy(nonce))
