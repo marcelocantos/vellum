@@ -171,12 +171,14 @@ if [[ "$code" == 200 ]] && m="$(has view.html "Verify Release Fixture" tableCell
 	ok "viewer: rendered page, KaTeX linked from /_vellum/katex/, no CDN"
 else bad "viewer page" "HTTP $code ${m:-}"; fi
 
-# Same-page links must resolve (against the page's <base href>, as a
-# browser does) to the document itself, not the source directory.
+# Same-page links must resolve (as a browser does: against a <base href>
+# if the page has one, else the page URL) to the document itself, not the
+# source directory. The viewer page carries no <base> since 🎯T62.
 if r="$(python3 - "${view#* }" view.html <<'PY' 2>&1
 import html, re, sys, urllib.parse
 page_url, page = sys.argv[1], open(sys.argv[2], encoding="utf-8").read()
-base = html.unescape(re.search(r'<base href="([^"]*)">', page).group(1))
+m = re.search(r'<base\b[^>]*\shref="([^"]*)"', page)
+base = urllib.parse.urljoin(page_url, html.unescape(m.group(1))) if m else page_url
 want = urllib.parse.urldefrag(page_url)[0]
 for raw in re.findall(r'<a\b[^>]*\shref="([^"]*)"', page):
     u = urllib.parse.urljoin(base, html.unescape(raw))
