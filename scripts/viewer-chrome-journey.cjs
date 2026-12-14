@@ -243,6 +243,108 @@ function check(ok, message) {
         check(!(await page.locator("#vellum-toc").isVisible()), `${name}: a document without headings shows the panel`);
         check(!(await page.locator('[data-vellum="toc-toggle"]').isVisible()), `${name}: a document without headings shows the toggle`);
         check(!(await page.locator(".vellum-doc").evaluate((e) => e.classList.contains("is-titled"))), `${name}: a document without a title shows one`);
+
+        // A file deleted under an open page, then recreated: the page keeps
+        // the deleted text, the message says which state the path is in, and
+        // only Reload shows the new file.
+        const churn = path.join(dir, `churn-${name}.md`);
+        const write = (body) => fs.writeFileSync(churn, "# Churn\n\n" + body + "\n");
+        write("Original text.");
+        await page.goto(origin + churn);
+        await page.waitForSelector(".vellum-article p");
+        await page.waitForTimeout(600);
+        const gone = page.locator("#vellum-gone");
+        const goneTitle = () => page.locator("#vellum-gone-title").innerText();
+        const reload = page.locator("#vellum-gone-reload");
+        const goneIs = async (title, why) => {
+          try {
+            await page.waitForFunction(
+              (t) => {
+                const g = document.getElementById("vellum-gone");
+                return g && !g.hidden && document.getElementById("vellum-gone-title").textContent === t;
+              },
+              title,
+              { timeout: 5000 },
+            );
+          } catch (e) {
+            failures.push(`${name}: ${why}: message is ${(await gone.isVisible()) ? JSON.stringify(await goneTitle()) : "hidden"}, want ${JSON.stringify(title)}`);
+            return false;
+          }
+          return true;
+        };
+        const shownText = () => page.locator(".vellum-article").innerText();
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const DELETED = "This file was deleted.";
+        const NEWER = "A new version of this file exists.";
+
+        fs.rmSync(churn);
+        await goneIs(DELETED, "after a delete");
+        check(!(await reload.isVisible()), `${name}: a deleted file offers Reload`);
+
+        // Back after a pause.
+        await sleep(1500);
+        write("Second text.");
+        await goneIs(NEWER, "a file recreated after a pause");
+        check(await reload.isVisible(), `${name}: a new version offers no Reload`);
+        check((await shownText()).includes("Original text."), `${name}: the page changed before Reload`);
+
+        // Dismissed, then deleted again: the message returns, tracking the latest state.
+        await page.locator('[data-vellum="gone-dismiss"]').click();
+        check(!(await gone.isVisible()), `${name}: Dismiss leaves the message up`);
+        fs.rmSync(churn);
+        await goneIs(DELETED, "a second delete");
+        check(!(await reload.isVisible()), `${name}: a second delete still offers Reload`);
+
+        // Back within milliseconds.
+        write("Third text.");
+        await goneIs(NEWER, "a file recreated at once");
+
+        // An atomic rename-over save while the new file is there.
+        const tmp = path.join(dir, `.churn-${name}.tmp`);
+        fs.writeFileSync(tmp, "# Churn\n\nFourth text.\n");
+        fs.renameSync(tmp, churn);
+        await sleep(300);
+        await goneIs(NEWER, "a rename-over save");
+
+        // Churn.
+        for (let i = 0; i < 5; i++) {
+          fs.rmSync(churn);
+          await sleep(30);
+          write("Churn " + i + " text.");
+          await sleep(30);
+        }
+        await goneIs(NEWER, "after churn");
+        check((await shownText()).includes("Original text."), `${name}: the page changed during churn`);
+
+        // The button is whole at phone width: its label wraps, never clips.
+        await page.setViewportSize({ width: 280, height: 700 });
+        await page.waitForTimeout(150);
+        if (!(await reload.count())) {
+          failures.push(`${name}: the message has no Reload button`);
+          continue;
+        }
+        const fit = await reload.evaluate((b) => {
+          const r = b.getBoundingClientRect();
+          const card = b.closest(".vellum-consent-card").getBoundingClientRect();
+          return {
+            clipped: b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1,
+            inside: r.left >= card.left && r.right <= card.right && r.left >= 0 && r.right <= window.innerWidth,
+          };
+        });
+        check(!fit.clipped && fit.inside, `${name}: the Reload button is clipped at phone width: ${JSON.stringify(fit)}`);
+        await page.setViewportSize({ width: 1440, height: 900 });
+
+        if (process.env.VELLUM_JOURNEY_SHOTS) {
+          await page.screenshot({ path: path.join(process.env.VELLUM_JOURNEY_SHOTS, `gone-new-${name}.png`) });
+        }
+
+        // Reload shows the latest file and clears the message.
+        await reload.click();
+        await page
+          .waitForFunction(() => document.querySelector(".vellum-article") && document.querySelector(".vellum-article").innerText.includes("Churn 4 text."), null, { timeout: 5000 })
+          .catch(() => {});
+        check((await shownText()).includes("Churn 4 text."), `${name}: Reload did not show the new version`);
+        check(!(await page.locator("#vellum-gone").isVisible()), `${name}: the message survives Reload`);
       } finally {
         await browser.close();
       }

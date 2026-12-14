@@ -404,9 +404,10 @@ func chromeClose() string {
 		`<div class="vellum-consent" id="vellum-gone" hidden role="dialog" aria-modal="true" aria-labelledby="vellum-gone-title">` +
 		`<div class="vellum-consent-card">` +
 		`<div class="vellum-consent-title" id="vellum-gone-title">This file was deleted.</div>` +
-		`<div class="vellum-consent-text">The page shows the document as it last was.</div>` +
+		`<div class="vellum-consent-text" id="vellum-gone-text">The page shows the document as it last was.</div>` +
 		`<div class="vellum-consent-actions">` +
 		`<button type="button" class="vellum-tbtn" data-vellum="gone-dismiss">Dismiss</button>` +
+		`<button type="button" class="vellum-tbtn is-primary" data-vellum="gone-reload" id="vellum-gone-reload" hidden>Reload</button>` +
 		`</div></div></div></div>` +
 		`<div class="vellum-editor" id="vellum-editor" hidden role="dialog" aria-modal="true" aria-labelledby="vellum-editor-title">` +
 		`<div class="vellum-editor-panel">` +

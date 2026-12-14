@@ -524,12 +524,34 @@
     if (consentEl) consentEl.hidden = true;
   }
 
-  function showGone() {
+  // The state of the file under the page, once it has been deleted:
+  // "deleted" (nothing at the path now) or "new" (a file is at the path
+  // again, and the page still shows the one that was deleted). The page
+  // never changes by itself in either state; only Reload shows the new file.
+  let goneState = null;
+  const goneTitleEl = document.getElementById("vellum-gone-title");
+  const goneTextEl = document.getElementById("vellum-gone-text");
+  const goneReloadEl = document.getElementById("vellum-gone-reload");
+
+  function showGone(state) {
+    goneState = state;
+    if (goneTitleEl) goneTitleEl.textContent = state === "new" ? "A new version of this file exists." : "This file was deleted.";
+    if (goneTextEl) {
+      goneTextEl.textContent =
+        state === "new" ? "The page still shows the deleted version. Reload to see the new one." : "The page shows the document as it last was.";
+    }
+    if (goneReloadEl) goneReloadEl.hidden = state !== "new";
     if (goneEl) goneEl.hidden = false;
   }
 
   function hideGone() {
     if (goneEl) goneEl.hidden = true;
+  }
+
+  // The file is back exactly as this page shows it: nothing to tell.
+  function clearGone() {
+    goneState = null;
+    hideGone();
   }
 
   function unescapePathURL(urlPath) {
@@ -661,11 +683,9 @@
         }
         if (text === "delete") {
           if (waiting) return;
-          closed = true;
-          try {
-            ws.close();
-          } catch (e) {}
-          showGone();
+          // The socket stays open: the server keeps watching the path, and
+          // the file may come back.
+          showGone("deleted");
           return;
         }
         if (text.indexOf("rename ") === 0) {
@@ -684,6 +704,12 @@
         }
         if (text.indexOf("stamp ") !== 0) return;
         const stamp = text.slice(6);
+        if (goneState !== null) {
+          // A file is at the path again. Say so and wait for Reload.
+          if (stamp === loadStamp) clearGone();
+          else showGone("new");
+          return;
+        }
         if (waiting) {
           closed = true;
           try {
@@ -787,6 +813,10 @@
       }
       if (action === "gone-dismiss") {
         hideGone();
+        return;
+      }
+      if (action === "gone-reload") {
+        reloadView();
         return;
       }
       if (action === "clipboard" || action === "reveal") {
