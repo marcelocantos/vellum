@@ -22,7 +22,7 @@ import (
 	"github.com/marcelocantos/vellum/viewer"
 )
 
-const version = "0.51.0"
+const version = "0.52.0"
 
 func main() {
 	// First, so every read and every child process can open cloud-only
