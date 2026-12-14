@@ -189,6 +189,9 @@ func (w *kqWatch) onFileNotes(fflags uint32) (pathNote, bool, error) {
 		return pathNote{replaced: true}, true, nil
 	}
 	if !pathOK {
+		if absentGapHook != nil {
+			absentGapHook()
+		}
 		renamed := ""
 		if fflags&unix.NOTE_RENAME != 0 && w.fd >= 0 {
 			if p, err := fdPath(w.fd); err == nil {
@@ -200,6 +203,13 @@ func (w *kqWatch) onFileNotes(fflags uint32) (pathNote, bool, error) {
 		}
 		if err := w.armAbsent(); err != nil {
 			return pathNote{}, false, err
+		}
+		// A file written at the path after the Lstat above and before the
+		// directory was armed raises no directory event, so look again now
+		// that the watch is armed. Saves that delete and recreate, or move
+		// the old file aside, land here; the file is replaced, not gone.
+		if present, err := w.rearmIfPresent(); err != nil || present {
+			return pathNote{replaced: present}, present, err
 		}
 		if renamed != "" {
 			return pathNote{renamed: renamed}, true, nil
@@ -243,7 +253,29 @@ func (w *kqWatch) armInitial() error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return w.armAbsent()
+	if err := w.armAbsent(); err != nil {
+		return err
+	}
+	_, err = w.rearmIfPresent()
+	return err
+}
+
+// absentGapHook, when set by a test, runs after onFileNotes finds the
+// path empty and before the directory is armed: the window a create can
+// slip through.
+var absentGapHook func()
+
+// rearmIfPresent watches the file if one is at the path now. Call it right
+// after arming the directory, which closes the window behind the check.
+func (w *kqWatch) rearmIfPresent() (bool, error) {
+	info, err := os.Stat(w.path)
+	if err != nil || info.IsDir() {
+		return false, nil
+	}
+	if err := w.armFile(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (w *kqWatch) armAbsent() error {

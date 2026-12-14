@@ -244,15 +244,31 @@ function check(ok, message) {
         check(!(await page.locator('[data-vellum="toc-toggle"]').isVisible()), `${name}: a document without headings shows the toggle`);
         check(!(await page.locator(".vellum-doc").evaluate((e) => e.classList.contains("is-titled"))), `${name}: a document without a title shows one`);
 
-        // A file deleted under an open page, then recreated: the page keeps
-        // the deleted text, the message says which state the path is in, and
-        // only Reload shows the new file.
+        // A file deleted under an open page, then recreated. Back within
+        // the grace period (2s, GONE_GRACE_MS in chrome.js) it was saved:
+        // the page updates as for any edit and no message ever shows. Gone
+        // longer, the page keeps the deleted text, the message says which
+        // state the path is in, and only Reload shows the new file.
         const churn = path.join(dir, `churn-${name}.md`);
         const write = (body) => fs.writeFileSync(churn, "# Churn\n\n" + body + "\n");
+        // Record any moment the message is up, across the reloads an edit
+        // causes, so a flash between two checks is still caught.
+        await page.addInitScript(() => {
+          document.addEventListener("DOMContentLoaded", () => {
+            const g = document.getElementById("vellum-gone");
+            if (!g) return;
+            const note = () => {
+              if (!g.hidden) sessionStorage.setItem("journey-gone-seen", document.getElementById("vellum-gone-title").textContent);
+            };
+            new MutationObserver(note).observe(g, { attributes: true, attributeFilter: ["hidden"] });
+            note();
+          });
+        });
         write("Original text.");
         await page.goto(origin + churn);
         await page.waitForSelector(".vellum-article p");
         await page.waitForTimeout(600);
+        await page.evaluate(() => sessionStorage.removeItem("journey-gone-seen"));
         const gone = page.locator("#vellum-gone");
         const goneTitle = () => page.locator("#vellum-gone-title").innerText();
         const reload = page.locator("#vellum-gone-reload");
@@ -276,17 +292,73 @@ function check(ok, message) {
         const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         const DELETED = "This file was deleted.";
         const NEWER = "A new version of this file exists.";
+        const GRACE = 2000;
+        const shows = async (want, why) => {
+          try {
+            await page.waitForFunction((t) => document.querySelector(".vellum-article") && document.querySelector(".vellum-article").innerText.includes(t), want, { timeout: 5000 });
+          } catch (e) {
+            failures.push(`${name}: ${why}: the page does not show ${JSON.stringify(want)}`);
+            return;
+          }
+          // Past the grace period: a held message would be up by now.
+          await sleep(GRACE + 500);
+          check(!(await gone.isVisible()), `${name}: ${why}: the message is up`);
+          check(decodeURI(new URL(page.url()).pathname) === churn, `${name}: ${why}: the page moved to ${page.url()}`);
+        };
 
+        // Saves that replace the file at the path: each is an edit.
         fs.rmSync(churn);
+        write("Fast one.");
+        await shows("Fast one.", "unlink then create");
+
+        const tmp = path.join(dir, `.churn-${name}.tmp`);
+        fs.writeFileSync(tmp, "# Churn\n\nFast two.\n");
+        fs.renameSync(tmp, churn);
+        await shows("Fast two.", "a rename-over save");
+
+        fs.truncateSync(churn, 0);
+        await sleep(30);
+        fs.appendFileSync(churn, "# Churn\n\nFast three.\n");
+        await shows("Fast three.", "truncate then write");
+
+        // Moved aside, then written again (vim's backup-by-rename save).
+        const aside = churn + "~";
+        fs.renameSync(churn, aside);
+        write("Fast four.");
+        fs.rmSync(aside);
+        await shows("Fast four.", "moved aside then written");
+
+        await sleep(300);
+        fs.rmSync(churn);
+        await sleep(GRACE / 2);
+        write("Fast five.");
+        await shows("Fast five.", "back after half the grace period");
+
+        for (let i = 0; i < 5; i++) {
+          fs.rmSync(churn);
+          await sleep(30);
+          write("Churn " + i + " text.");
+          await sleep(30);
+        }
+        await shows("Churn 4 text.", "after churn");
+        const seen = await page.evaluate(() => sessionStorage.getItem("journey-gone-seen"));
+        check(seen === null, `${name}: the message flashed up during saves: ${JSON.stringify(seen)}`);
+
+        // Gone past the grace period: the message waits for it, then says so.
+        fs.rmSync(churn);
+        await sleep(GRACE / 2);
+        check(!(await gone.isVisible()), `${name}: the message is up before the grace period ended`);
         await goneIs(DELETED, "after a delete");
         check(!(await reload.isVisible()), `${name}: a deleted file offers Reload`);
+        check((await shownText()).includes("Churn 4 text."), `${name}: the page lost the deleted text`);
 
-        // Back after a pause.
-        await sleep(1500);
+        // Back after that: a new version, shown only on Reload.
+        await sleep(500);
         write("Second text.");
-        await goneIs(NEWER, "a file recreated after a pause");
+        await goneIs(NEWER, "a file recreated after the grace period");
         check(await reload.isVisible(), `${name}: a new version offers no Reload`);
-        check((await shownText()).includes("Original text."), `${name}: the page changed before Reload`);
+        await sleep(500);
+        check((await shownText()).includes("Churn 4 text."), `${name}: the page changed before Reload`);
 
         // Dismissed, then deleted again: the message returns, tracking the latest state.
         await page.locator('[data-vellum="gone-dismiss"]').click();
@@ -294,27 +366,9 @@ function check(ok, message) {
         fs.rmSync(churn);
         await goneIs(DELETED, "a second delete");
         check(!(await reload.isVisible()), `${name}: a second delete still offers Reload`);
-
-        // Back within milliseconds.
         write("Third text.");
-        await goneIs(NEWER, "a file recreated at once");
-
-        // An atomic rename-over save while the new file is there.
-        const tmp = path.join(dir, `.churn-${name}.tmp`);
-        fs.writeFileSync(tmp, "# Churn\n\nFourth text.\n");
-        fs.renameSync(tmp, churn);
-        await sleep(300);
-        await goneIs(NEWER, "a rename-over save");
-
-        // Churn.
-        for (let i = 0; i < 5; i++) {
-          fs.rmSync(churn);
-          await sleep(30);
-          write("Churn " + i + " text.");
-          await sleep(30);
-        }
-        await goneIs(NEWER, "after churn");
-        check((await shownText()).includes("Original text."), `${name}: the page changed during churn`);
+        await goneIs(NEWER, "a file recreated after a second delete");
+        check((await shownText()).includes("Churn 4 text."), `${name}: the page changed before Reload`);
 
         // The button is whole at phone width: its label wraps, never clips.
         await page.setViewportSize({ width: 280, height: 700 });
@@ -341,9 +395,9 @@ function check(ok, message) {
         // Reload shows the latest file and clears the message.
         await reload.click();
         await page
-          .waitForFunction(() => document.querySelector(".vellum-article") && document.querySelector(".vellum-article").innerText.includes("Churn 4 text."), null, { timeout: 5000 })
+          .waitForFunction(() => document.querySelector(".vellum-article") && document.querySelector(".vellum-article").innerText.includes("Third text."), null, { timeout: 5000 })
           .catch(() => {});
-        check((await shownText()).includes("Churn 4 text."), `${name}: Reload did not show the new version`);
+        check((await shownText()).includes("Third text."), `${name}: Reload did not show the new version`);
         check(!(await page.locator("#vellum-gone").isVisible()), `${name}: the message survives Reload`);
       } finally {
         await browser.close();

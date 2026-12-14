@@ -529,6 +529,31 @@
   // again, and the page still shows the one that was deleted). The page
   // never changes by itself in either state; only Reload shows the new file.
   let goneState = null;
+
+  // How long a file may be missing from the path before the page says it
+  // is gone. Editors and agents save by renaming a temp file over the
+  // document, by deleting it and writing it again, or by moving it aside
+  // and writing a new one; a file back at the path within this time was
+  // saved, and the page treats it as an ordinary edit.
+  const GONE_GRACE_MS = 2000;
+  // The pending verdict on a delete or rename seen within the grace
+  // period, or null. A stamp (a file at the path again) cancels it.
+  let goneTimer = null;
+
+  function holdGone(verdict) {
+    if (goneTimer !== null) window.clearTimeout(goneTimer);
+    goneTimer = window.setTimeout(function () {
+      goneTimer = null;
+      verdict();
+    }, GONE_GRACE_MS);
+  }
+
+  function cancelGone() {
+    if (goneTimer === null) return false;
+    window.clearTimeout(goneTimer);
+    goneTimer = null;
+    return true;
+  }
   const goneTitleEl = document.getElementById("vellum-gone-title");
   const goneTextEl = document.getElementById("vellum-gone-text");
   const goneReloadEl = document.getElementById("vellum-gone-reload");
@@ -684,26 +709,35 @@
         if (text === "delete") {
           if (waiting) return;
           // The socket stays open: the server keeps watching the path, and
-          // the file may come back.
-          showGone("deleted");
+          // the file may come back. Within the grace period that is a save.
+          holdGone(function () {
+            showGone("deleted");
+          });
           return;
         }
         if (text.indexOf("rename ") === 0) {
-          closed = true;
-          try {
-            ws.close();
-          } catch (e) {}
+          // A file written at the path within the grace period means the
+          // old one was moved aside by a save, not renamed: stay.
           const urlPath = text.slice(7);
-          persistScroll();
-          try {
-            const raw = sessionStore.getItem(SCROLL_KEY);
-            if (raw) sessionStore.setItem("vellum-scroll:" + unescapePathURL(urlPath), raw);
-          } catch (e) {}
-          location.replace(documentURL(urlPath));
+          holdGone(function () {
+            closed = true;
+            try {
+              ws.close();
+            } catch (e) {}
+            persistScroll();
+            try {
+              const raw = sessionStore.getItem(SCROLL_KEY);
+              if (raw) sessionStore.setItem("vellum-scroll:" + unescapePathURL(urlPath), raw);
+            } catch (e) {}
+            location.replace(documentURL(urlPath));
+          });
           return;
         }
         if (text.indexOf("stamp ") !== 0) return;
         const stamp = text.slice(6);
+        // Back within the grace period: an edit like any other, handled
+        // below by whatever state the page was in before the delete.
+        cancelGone();
         if (goneState !== null) {
           // A file is at the path again. Say so and wait for Reload.
           if (stamp === loadStamp) clearGone();

@@ -17,8 +17,8 @@
 // | editor/keystroke-during-save | editor | a keystroke during a save leaves Saving… with an empty kind after the response, and undo back to the snapshot leaves that text |
 // | editor/reopen-while-loading | editor | while the first open is still loading, the load callback that runs first mounts and the other does not replace it |
 // | editor/overlapping-reloads | editor | two reloads: the response that arrives last sets the buffer and the stamp |
-// | editor/delete-while-open | editor | a watch delete while the editor is open leaves the watch closed and shows the deleted dialog without closing the editor |
-// | editor/rename-while-dirty | editor | a watch rename while the buffer is dirty requests navigation and leaves the watch closed when the navigation does not happen |
+// | editor/delete-while-open | editor | a watch delete while the editor is open leaves the watch closed and shows the deleted dialog at the end of the 2000ms grace period without closing the editor |
+// | editor/rename-while-dirty | editor | a watch rename while the buffer is dirty requests navigation at the end of the 2000ms grace period and leaves the watch closed when the navigation does not happen |
 // | editor/save-and-close-while-saving | editor | Save and close while a save is in flight leaves the unsaved-changes banner up and does not close |
 // | editor/selection-press-1999 | editor | a selection captured on pointerdown is still used at 1999ms |
 // | editor/selection-press-2000 | editor | that selection is ignored at 2000ms |
@@ -31,6 +31,13 @@
 // | watch/same-stamp-no-reload | watch | the current stamp does not reload |
 // | watch/stamp-during-toggle | watch | a stamp during a task toggle does not reload until the toggle settles |
 // | watch/stamp-while-editor-open | watch | a stamp while the editor is open does not reload the page |
+// | watch/delete-grace-1999 | watch | a delete does not show the deleted dialog at 1999ms |
+// | watch/delete-grace-2000 | watch | the deleted dialog shows at 2000ms |
+// | watch/recreate-within-grace | watch | a new stamp within the grace period reloads as an edit, and no dialog follows |
+// | watch/same-stamp-within-grace | watch | the current stamp within the grace period cancels the dialog without a reload |
+// | watch/recreate-after-grace | watch | a new stamp after the deleted dialog shows offers Reload and does not reload |
+// | watch/rename-grace-1999 | watch | a rename does not navigate at 1999ms |
+// | watch/rename-then-stamp-stays | watch | a stamp within the grace period after a rename stays on the page and reloads as an edit |
 // | deferred/retry-1000 | deferred | the first transient failure retries at 1000ms |
 // | deferred/retry-3000 | deferred | the second transient failure retries at 3000ms |
 // | deferred/retry-spent | deferred | a further transient failure does not schedule another retry |
@@ -204,7 +211,7 @@ function boot(opts = {}) {
 </article></div>
 <span id="vellum-status" hidden></span>
 <div id="vellum-consent" hidden></div>
-<div id="vellum-gone" hidden></div>
+<div id="vellum-gone" hidden><div id="vellum-gone-title">This file was deleted.</div><div id="vellum-gone-text"></div><button id="vellum-gone-reload" data-vellum="gone-reload" hidden>Reload</button></div>
 <div id="vellum-editor" hidden>
 <span id="vellum-editor-title"></span>
 <span id="vellum-editor-state"></span>
@@ -655,6 +662,7 @@ const rows = [
       await openEditor(page);
       const n = page.sockets.length;
       page.sockets[0].onmessage({ data: "delete" });
+      page.clock.tick(2000);
       assert.equal(page.document.getElementById("vellum-gone").hidden, false);
       assert.equal(editorHidden(page), false);
       page.clock.tick(20000);
@@ -668,6 +676,7 @@ const rows = [
       typeText(view, "!");
       const n = page.sockets.length;
       page.sockets[0].onmessage({ data: "rename notes/other.md" });
+      page.clock.tick(2000);
       assert.deepEqual(page.nav.replaces, ["notes/other.md"]);
       const prevented = new vm.Script(
         `(() => { const ev = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(ev); return ev.defaultPrevented; })()`
@@ -793,6 +802,77 @@ const rows = [
       await settle(page);
       assert.equal(page.nav.reloads, 0);
       assert.equal(editorHidden(page), false);
+    },
+  },
+  {
+    name: "watch/delete-grace-1999",
+    async run(page) {
+      page.sockets[0].onmessage({ data: "delete" });
+      page.clock.tick(1999);
+      assert.equal(page.document.getElementById("vellum-gone").hidden, true, "deleted dialog before the grace period ended");
+    },
+  },
+  {
+    name: "watch/delete-grace-2000",
+    async run(page) {
+      page.sockets[0].onmessage({ data: "delete" });
+      page.clock.tick(2000);
+      assert.equal(page.document.getElementById("vellum-gone").hidden, false, "no deleted dialog at 2000ms");
+      assert.equal(page.document.getElementById("vellum-gone-title").textContent, "This file was deleted.");
+      assert.equal(page.nav.reloads, 0);
+    },
+  },
+  {
+    name: "watch/recreate-within-grace",
+    async run(page) {
+      page.sockets[0].onmessage({ data: "delete" });
+      page.clock.tick(1999);
+      page.sockets[0].onmessage({ data: "stamp s2" });
+      assert.equal(page.nav.reloads, 1, "a file back within the grace period did not reload as an edit");
+      page.clock.tick(20000);
+      assert.equal(page.document.getElementById("vellum-gone").hidden, true, "deleted dialog after the file came back");
+    },
+  },
+  {
+    name: "watch/same-stamp-within-grace",
+    async run(page) {
+      page.sockets[0].onmessage({ data: "delete" });
+      page.sockets[0].onmessage({ data: "stamp s1" });
+      page.clock.tick(20000);
+      assert.equal(page.nav.reloads, 0);
+      assert.equal(page.document.getElementById("vellum-gone").hidden, true);
+    },
+  },
+  {
+    name: "watch/recreate-after-grace",
+    async run(page) {
+      page.sockets[0].onmessage({ data: "delete" });
+      page.clock.tick(2000);
+      page.sockets[0].onmessage({ data: "stamp s2" });
+      assert.equal(page.nav.reloads, 0, "the page reloaded by itself after the file was gone");
+      assert.equal(page.document.getElementById("vellum-gone-title").textContent, "A new version of this file exists.");
+      assert.equal(page.document.getElementById("vellum-gone-reload").hidden, false);
+    },
+  },
+  {
+    name: "watch/rename-grace-1999",
+    async run(page) {
+      page.sockets[0].onmessage({ data: "rename notes/other.md" });
+      page.clock.tick(1999);
+      assert.deepEqual(page.nav.replaces, [], "followed a rename before the grace period ended");
+      page.clock.tick(1);
+      assert.deepEqual(page.nav.replaces, ["notes/other.md"]);
+    },
+  },
+  {
+    name: "watch/rename-then-stamp-stays",
+    async run(page) {
+      page.sockets[0].onmessage({ data: "rename notes/doc.md~" });
+      page.clock.tick(500);
+      page.sockets[0].onmessage({ data: "stamp s2" });
+      page.clock.tick(20000);
+      assert.deepEqual(page.nav.replaces, [], "followed the old file aside instead of staying on the saved one");
+      assert.equal(page.nav.reloads, 1);
     },
   },
   {
