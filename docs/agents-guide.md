@@ -390,6 +390,26 @@ Shorthands (expand into the same router):
 | `vellum import doc.docx` | `--from file --to content` |
 | `vellum import --from-clipboard` | `--from clipboard --to content` |
 
+MCP `to.media: confluence` has a CLI twin: `vellum convert --from file --to confluence <file.md>` (same flags as `publish` via the convert router). Prefer `vellum publish` when you only need Confluence.
+
+## CLI: publish (Confluence)
+
+```sh
+vellum publish [--space KEY] [--page ID] [--parent ID] [--title TEXT] <file.md>
+vellum publish auth
+```
+
+Publish a Markdown file to Confluence Cloud. The first run creates the page and saves its id and version in the file's front matter; the next run updates that same page. Relative PNG, JPEG, and SVG images in the Markdown file's folder are uploaded.
+
+Site, email, and API token are read from the OS keychain — not flags, config, or environment variables. `vellum publish auth` reads them from stdin, one per line, with terminal echo disabled.
+
+| Flag | Meaning |
+|------|---------|
+| `--space <key>` | Space key; required when the file has no page id yet |
+| `--page <id>` | Update this page instead of the id in front matter |
+| `--parent <id>` | Parent page id when creating a page |
+| `--title <text>` | Page title; defaults to front matter, the first heading, or the file name |
+
 ## CLI: view and install-viewer (macOS)
 
 These are CLI-only (not MCP tools) — humans double-click Markdown; agents

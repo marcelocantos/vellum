@@ -112,6 +112,7 @@ Usage: vellum [options] <input.md...>
        vellum convert --from <media> --to <media> [path|-]
        vellum view [options] <file.md>
        vellum serve-view [--addr host:port]
+       vellum publish [--space KEY] [--page ID] <file.md>
        vellum install-viewer | uninstall-viewer
 
 Options:
@@ -133,6 +134,7 @@ Subcommands:
   view                Open Markdown via the localhost view server
                       (HTML default; --pdf for PDF fidelity)
   serve-view          Run the localhost daemon: Markdown view + HTTP MCP at /mcp
+  publish             Publish Markdown to Confluence Cloud. See `vellum publish --help`.
   install-viewer      Install Vellum Viewer.app as the default .md handler
   uninstall-viewer    Remove Vellum Viewer.app
 ```
@@ -397,10 +399,19 @@ HTTP. Prefer the HTTP registration so each agent session does not spawn
 another process.
 
 The server exposes a **single** tool, `convert`, with media-orthogonal
-`from` / `to` (media: `file`, `content`, `clipboard`, `file_reference`).
-Formats are inferred when omitted. Optional `style`, `backend` and
+`from` / `to` (media: `file`, `content`, `clipboard`, `file_reference`,
+`confluence`). Formats are inferred when omitted. Optional `style`, `backend` and
 `template` overlay config for that call. See `docs/agents-guide.md` or
 `vellum --help-agent`.
+
+### Confluence
+
+Publish Markdown to [Confluence Cloud](https://www.atlassian.com/software/confluence) with the CLI or MCP:
+
+- **CLI:** `vellum publish [--space KEY] [--page ID] [--parent ID] [--title TEXT] <file.md>`. First run creates the page and stores its id in the file's front matter; later runs update that page. Site, email, and API token live in the OS keychain — set them with `vellum publish auth` (not flags or env). See `vellum publish --help`.
+- **MCP:** `from.media: file` and `to.media: confluence`, with optional `confluence_space`, `confluence_page`, `confluence_parent`, and `confluence_title` on the tool call (token still from the keychain).
+
+Relative PNG, JPEG, and SVG images beside the Markdown file are uploaded with the page.
 
 ```json
 {

@@ -64,7 +64,9 @@ inside its private home, so any advertisement stays inside that run.
 
 `cv gate` is the definition of green — gofmt, vet, the suite with
 `VELLUM_REQUIRE_DEPS=1`, a skip census, the CLI contract, the Windows
-VM suite, and the browser journeys. The macOS
+VM suite, browser journeys (`!journeys` in `cvfile`: table-headers,
+table-layout, svg-fit, raster-fit, chrome, viewer-security, t3,
+editor), and the `lifecycle` target (`scripts/viewer-lifecycle.mjs`). The macOS
 census uses `go test -json` events for the entire suite. It permits attributed
 pasteboard skips and the `signed` subtest of
 `TestConsecutiveDevBuildsShareDesignatedRequirement` when the configured
