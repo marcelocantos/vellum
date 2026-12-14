@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -189,8 +190,8 @@ func (w *kqWatch) onFileNotes(fflags uint32) (pathNote, bool, error) {
 		return pathNote{replaced: true}, true, nil
 	}
 	if !pathOK {
-		if absentGapHook != nil {
-			absentGapHook()
+		if hook := absentGapHook.Load(); hook != nil {
+			(*hook)()
 		}
 		renamed := ""
 		if fflags&unix.NOTE_RENAME != 0 && w.fd >= 0 {
@@ -263,7 +264,7 @@ func (w *kqWatch) armInitial() error {
 // absentGapHook, when set by a test, runs after onFileNotes finds the
 // path empty and before the directory is armed: the window a create can
 // slip through.
-var absentGapHook func()
+var absentGapHook atomic.Pointer[func()]
 
 // rearmIfPresent watches the file if one is at the path now. Call it right
 // after arming the directory, which closes the window behind the check.

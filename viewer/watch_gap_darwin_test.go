@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -27,22 +28,22 @@ func TestWatch_CreateInTheAbsentGapIsReported(t *testing.T) {
 	if msg := readWatchText(t, ctx, conn); !strings.HasPrefix(msg, "stamp ") {
 		t.Fatalf("first %q", msg)
 	}
-	fired := false
-	absentGapHook = func() {
-		if fired {
+	var fired atomic.Bool
+	hook := func() {
+		if !fired.CompareAndSwap(false, true) {
 			return
 		}
-		fired = true
 		if err := os.WriteFile(md, []byte("# Doc\n\nsaved\n"), 0o644); err != nil {
 			t.Error(err)
 		}
 	}
-	t.Cleanup(func() { absentGapHook = nil })
+	absentGapHook.Store(&hook)
+	t.Cleanup(func() { absentGapHook.Store(nil) })
 	if err := os.Remove(md); err != nil {
 		t.Fatal(err)
 	}
 	msg := readWatchText(t, ctx, conn)
-	if !fired {
+	if !fired.Load() {
 		t.Fatalf("the gap was not exercised; got %q", msg)
 	}
 	info, err := os.Stat(md)
