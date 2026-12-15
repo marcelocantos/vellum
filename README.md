@@ -207,7 +207,15 @@ changed since, nothing is written, the box springs back and the page
 says so (reload to see the new version). Task-like lines in code,
 diagrams and math are never touched, and tasks in block quotes and
 loose lists can be ticked. The toggle adopts the new source stamp without reloading;
-an external file-change reload keeps keyboard focus on that box. The pencil
+an external file-change reload keeps keyboard focus on that box.
+
+Vellum remembers which contents branches, disclosure blocks and source
+folds you opened or closed for each document in this browser. Reloading or
+reopening the file restores your choices. Untouched sections follow the
+document and window defaults. In a sandboxed T3 frame, preferences last
+only as long as the frame.
+
+The pencil
 (or the `e` key) opens the Markdown source in a modal CodeMirror 6
 editor: GFM syntax highlighting with fenced code highlighted in its own
 language, list continuation, search and replace, folding and multiple

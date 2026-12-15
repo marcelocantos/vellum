@@ -69,6 +69,35 @@
   const tocToggleBtn = chrome.querySelector('[data-vellum="toc-toggle"]');
   const tocSplitter = document.getElementById("vellum-toc-splitter");
 
+  // Only reader choices belong here. In particular, opening a details
+  // element in the source and fitting the contents to the window aren't
+  // choices. Merge changes so two tabs can remember different sections.
+  const sectionsKey = "vellum-sections:" + source;
+  function readSections() {
+    try {
+      const saved = JSON.parse(localStore.getItem(sectionsKey));
+      if (saved && typeof saved === "object" && !Array.isArray(saved)) return saved;
+    } catch (e) {
+      // A damaged or inaccessible preference should never block reading.
+    }
+    return {};
+  }
+  function remember(changes) {
+    try {
+      localStore.setItem(sectionsKey, JSON.stringify({ ...readSections(), ...changes }));
+    } catch (e) {
+      console.warn("Vellum could not save section preferences", e);
+    }
+  }
+  const sections = readSections();
+  const narrow = window.matchMedia("(max-width: 880px)");
+  function restorePanel() {
+    if (!toc) return;
+    toc.classList.toggle("is-collapsed", !narrow.matches && sections.sidebar === false);
+    toc.classList.toggle("is-open", narrow.matches && sections.drawer === true);
+  }
+  restorePanel();
+
   const TOC_WIDTH_KEY = "vellum-toc-width";
   const TOC_WIDTH_DEFAULT = 264;
   const TOC_WIDTH_MIN = 160;
@@ -118,17 +147,10 @@
 
   function toggleTocSidebar() {
     if (!toc || toc.hidden) return;
-    let mobile = false;
-    try {
-      mobile = window.matchMedia("(max-width: 880px)").matches;
-    } catch (e) {}
-    if (mobile) {
-      toc.classList.toggle("is-open");
-      toc.classList.remove("is-collapsed");
-    } else {
-      toc.classList.toggle("is-collapsed");
-      toc.classList.remove("is-open");
-    }
+    const key = narrow.matches ? "drawer" : "sidebar";
+    sections[key] = !tocSidebarVisible();
+    remember({ [key]: sections[key] });
+    restorePanel();
     updateTocToggleButton();
     updateTocSplitter();
   }
@@ -138,6 +160,8 @@
   function closeTocOverlay() {
     if (!toc || !toc.classList.contains("is-open")) return false;
     toc.classList.remove("is-open");
+    sections.drawer = false;
+    remember({ drawer: false });
     updateTocToggleButton();
     return true;
   }
@@ -242,7 +266,8 @@
 
   updateTocToggleButton();
   try {
-    window.matchMedia("(max-width: 880px)").addEventListener("change", function () {
+    narrow.addEventListener("change", function () {
+      restorePanel();
       updateTocToggleButton();
       updateTocSplitter();
     });
@@ -819,11 +844,13 @@
       if (action === "toc-expand") {
         cancelTOCFill();
         setTOCCollapsed(false);
+        rememberTOC();
         return;
       }
       if (action === "toc-collapse") {
         cancelTOCFill();
         collapseToFirstBranch();
+        rememberTOC();
         return;
       }
       if (action === "consent-session" || action === "consent-always") {
@@ -966,14 +993,65 @@
 
   // Heading element to its link in the contents panel.
   const tocLinks = new Map();
+  const tocKeys = new Map();
+
+  function rememberTOC() {
+    const changes = {};
+    for (const [li, key] of tocKeys) changes[key] = !li.classList.contains("is-collapsed");
+    remember(changes);
+  }
+
+  // Walk the outline in document order. Scope anonymous disclosures by
+  // their enclosing summaries and headings, even on pages with no TOC.
+  function sectionPaths() {
+    const paths = new Map();
+    const seen = new Set();
+    const repeated = new Set();
+    const outlines = new Map([[null, { scope: [], stack: [] }]]);
+    const observer = new MutationObserver(function (records) {
+      const changes = {};
+      for (const { target } of records) changes[paths.get(target)] = target.open;
+      remember(changes);
+    });
+    for (const el of article.querySelectorAll("h1,h2,h3,h4,h5,h6,details")) {
+      if (el.closest(".vellum-contents")) continue;
+      const { scope, stack } = outlines.get(el.parentElement.closest("details"));
+      if (el.tagName !== "DETAILS") {
+        const level = headingLevel(el);
+        while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
+        stack.push({ level, label: el.textContent.trim() || el.id });
+        paths.set(el, JSON.stringify(["toc", ...scope, stack.map(h => h.label)]));
+      } else {
+        const summary = el.querySelector(":scope > summary");
+        const anchor = el.id || (summary && summary.id);
+        const label = (summary && summary.textContent.trim()) || el.textContent.trim();
+        const path = anchor ? [anchor] : [...scope, stack.map(h => h.label), label];
+        outlines.set(el, { scope: path, stack: [] });
+        paths.set(el, JSON.stringify(["details", ...path]));
+      }
+      const key = paths.get(el);
+      if (seen.has(key)) repeated.add(key);
+      seen.add(key);
+    }
+    for (const [el, path] of paths) {
+      // Repeated siblings need a further anchor. Prefer the document's
+      // identifier, falling back to the text for unnamed disclosures.
+      const key = repeated.has(path) ? JSON.stringify([path, el.id || el.textContent.trim()]) : path;
+      paths.set(el, key);
+      if (el.tagName !== "DETAILS") continue;
+      if (typeof sections[key] === "boolean") el.open = sections[key];
+      // Observe only subsequent mutations. The browser queues toggle
+      // events both for markup with 'open' and for our own restoration.
+      observer.observe(el, { attributes: true, attributeFilter: ["open"] });
+    }
+    return paths;
+  }
 
   function buildTOC() {
-    if (!article || !tocNav || !toc) return;
-    const headings = Array.prototype.slice.call(
-      article.querySelectorAll("h1, h2, h3, h4, h5, h6")
-    ).filter(function (h) {
-      return !h.closest(".vellum-contents");
-    });
+    if (!article) return;
+    const paths = sectionPaths();
+    if (!tocNav || !toc) return;
+    const headings = articleHeadings();
     if (!headings.length) {
       toc.hidden = true;
       if (tocToggleBtn) tocToggleBtn.hidden = true;
@@ -993,6 +1071,7 @@
       }
       const parent = stack[stack.length - 1];
       const li = document.createElement("li");
+      tocKeys.set(li, paths.get(h));
       li.className = "vellum-toc-item";
       li.dataset.level = String(level);
 
@@ -1029,6 +1108,7 @@
       const twist = li.querySelector(":scope > .vellum-toc-row > .vellum-toc-twist");
       if (!kids || !twist) return;
       if (kids.children.length === 0) {
+        tocKeys.delete(li);
         kids.remove();
         return;
       }
@@ -1037,6 +1117,8 @@
         ev.preventDefault();
         cancelTOCFill();
         setItemCollapsed(li, !li.classList.contains("is-collapsed"));
+        updateTOCActionButtons();
+        remember({ [tocKeys.get(li)]: !li.classList.contains("is-collapsed") });
       });
     });
 
@@ -1056,7 +1138,6 @@
     li.classList.toggle("is-collapsed", collapsed);
     const twist = li.querySelector(":scope > .vellum-toc-row > .vellum-toc-twist");
     if (twist) twist.setAttribute("aria-expanded", collapsed ? "false" : "true");
-    updateTOCActionButtons();
   }
 
   function tocItemsIn(ol) {
@@ -1228,14 +1309,7 @@
   }
 
   function setTOCCollapsed(collapsed) {
-    if (!tocNav) return;
-    tocNav.querySelectorAll(".vellum-toc-item").forEach(function (li) {
-      const kids = li.querySelector(":scope > .vellum-toc-kids");
-      if (!kids) return;
-      li.classList.toggle("is-collapsed", collapsed);
-      const twist = li.querySelector(":scope > .vellum-toc-row > .vellum-toc-twist");
-      if (twist) twist.setAttribute("aria-expanded", collapsed ? "false" : "true");
-    });
+    for (const li of tocKeys.keys()) setItemCollapsed(li, collapsed);
     updateTOCActionButtons();
   }
 
@@ -1277,22 +1351,28 @@
     const gen = (tocFillGen += 1);
     setTOCCollapsed(true);
     const items = tocExpandQueue();
+    const saved = items.filter(li => typeof sections[tocKeys.get(li)] === "boolean");
 
     function step(i) {
       if (gen !== tocFillGen) return;
-      if (i >= items.length) {
-        updateTOCActionButtons();
-        return;
+      // Measure the usual defaults before restoring choices. Otherwise a
+      // large saved branch can make its parent overflow and close, hiding
+      // the branch. Only animate the first visit.
+      for (; i < items.length; i++) {
+        setItemCollapsed(items[i], false);
+        if (tocOverflows()) {
+          setItemCollapsed(items[i], true);
+          break;
+        }
+        if (!saved.length) {
+          updateTOCActionButtons();
+          window.setTimeout(() => step(i + 1), 40);
+          return;
+        }
       }
-      setItemCollapsed(items[i], false);
-      if (tocOverflows()) {
-        setItemCollapsed(items[i], true);
-        updateTOCActionButtons();
-        return;
-      }
-      window.setTimeout(function () {
-        step(i + 1);
-      }, 40);
+      for (const li of saved) setItemCollapsed(li, !sections[tocKeys.get(li)]);
+      updateTOCActionButtons();
+      scheduleActiveHeading();
     }
 
     function start() {
@@ -1788,6 +1868,8 @@
         ed = mod.createEditor({
           parent: editorHost,
           doc: src.text,
+          folds: readSections().folds,
+          onFolds: folds => remember({ folds }),
           dark: effectiveDark(),
           onSave: saveEditor,
           onClose: closeEditor,

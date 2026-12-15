@@ -62,6 +62,101 @@ function check(ok, message) {
   if (!ok) failures.push(message);
 }
 
+// The reader's choices follow the same sections through reload, an edit
+// above them and reopening. An untouched disclosure follows the source.
+async function sectionMemory(page, name, dir, origin) {
+  const doc = path.join(dir, "sections.md");
+  const other = path.join(dir, "another.md");
+  const original = [
+    "# Handbook",
+    "## Install",
+    "<details><summary>Notes</summary><p>Setup steps</p></details>",
+    "<details><summary>Notes</summary><p>Optional tools</p></details>",
+    "### Desktop",
+    "<details open><summary>Warnings</summary><p>Old versions</p></details>",
+    "## Build",
+    "<details open><summary>Notes</summary><p>Compiler flags</p></details>",
+    "### Example",
+    "```text\nmake check\n```",
+    "",
+  ].join("\n\n");
+  fs.writeFileSync(doc, original);
+  fs.writeFileSync(other, original);
+  const link = text => page.locator('.vellum-toc-nav a:text-is("' + text + '")');
+  const twist = text => page.locator(".vellum-toc-row").filter({ has: page.getByText(text, { exact: true }) }).locator("button");
+  const body = text => page.locator('details p:text-is("' + text + '")');
+  const toggle = page.locator('[data-vellum="toc-toggle"]');
+  const edit = page.locator('[data-vellum="edit"]');
+  const folded = page.locator(".cm-line", { hasText: "```text" }).locator(".cm-foldPlaceholder");
+  const restored = async why => {
+    await link("Example").waitFor();
+    check(!(await link("Desktop").isVisible()), name + ": contents reopened Install " + why);
+    check(await body("Setup steps").isVisible(), name + ": Notes closed " + why);
+    check(!(await body("Optional tools").isVisible()), name + ": sibling Notes opened " + why);
+    check(!(await body("Old versions").isVisible()), name + ": Warnings reopened " + why);
+  };
+
+  await page.goto(origin + doc);
+  await link("Example").waitFor();
+  await twist("Install").click();
+  await page.locator("summary").first().click();
+  await page.getByText("Warnings", { exact: true }).press("Space");
+  await edit.click();
+  await page.locator(".cm-foldGutter [title='Fold line']").last().click();
+  await folded.waitFor();
+  await page.reload();
+  await restored("after reload");
+  check(await body("Compiler flags").isVisible(), name + ": second Notes lost its default");
+  await edit.click();
+  await folded.waitFor();
+  await page.locator('[data-vellum="ed-close"]').click();
+
+  fs.writeFileSync(doc, original
+    .replace("## Install", "## Preface\n\n### Before you start\n\n## Install")
+    .replace("<details open><summary>Notes", "<details><summary>Notes"));
+  await link("Before you start").waitFor();
+  await restored("after live reload");
+  check(!(await body("Compiler flags").isVisible()), name + ": untouched Notes ignored changed default");
+  await toggle.click();
+  await page.goto(origin + other);
+  await link("Desktop").waitFor();
+  check(!(await body("Setup steps").isVisible()) && await body("Old versions").isVisible(),
+    name + ": disclosure choices leaked into another document");
+  await page.goto(origin + doc);
+  check(!(await page.locator("#vellum-toc").isVisible()), name + ": panel reopened");
+  await toggle.click();
+  await restored("after reopening");
+  await edit.click();
+  await folded.waitFor();
+  await folded.click();
+  await page.reload();
+  await edit.click();
+  await page.locator(".cm-line", { hasText: "make check" }).waitFor();
+  await page.locator('[data-vellum="ed-close"]').click();
+  await page.locator('[data-vellum="toc-collapse"]').click();
+  await page.reload();
+  await link("Build").waitFor();
+  check(!(await link("Example").isVisible()), name + ": Collapse all did not stick");
+  await twist("Build").click();
+  await page.reload();
+  await restored("after expanding Build");
+  await page.locator('[data-vellum="toc-expand"]').click();
+  await page.reload();
+  await link("Desktop").waitFor();
+
+  // A branch too tall to open by default must not make its parent
+  // disappear when the reader explicitly opens it and reloads.
+  const tall = path.join(dir, "tall.md");
+  fs.writeFileSync(tall, "# Reference\n\n## Commands\n\n" +
+    Array.from({ length: 60 }, (_, i) => "### Command " + i).join("\n\n"));
+  await page.goto(origin + tall);
+  await link("Commands").waitFor();
+  await twist("Commands").click();
+  await link("Command 0").waitFor();
+  await page.reload();
+  await link("Command 0").waitFor();
+}
+
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vellum-chrome-journey-"));
   const doc = path.join(dir, "journey.md");
@@ -235,8 +330,10 @@ function check(ok, message) {
           check(o.bar <= 0 && o.page <= 0 && o.pane <= 0, `${name}: sideways overflow at ${width}px: ${JSON.stringify(o)}`);
         }
 
-        // A document without headings has no panel and no toggle.
         await page.setViewportSize({ width: 1440, height: 900 });
+        await sectionMemory(page, name, dir, origin);
+
+        // A document without headings has no panel and no toggle.
         await page.goto(origin + plain);
         await page.waitForSelector(".vellum-article p");
         await page.waitForTimeout(300);
@@ -411,7 +508,7 @@ function check(ok, message) {
     failures.forEach((f) => console.error("FAIL: " + f));
     process.exitCode = 1;
   } else {
-    console.log("PASS: chrome and firefox: bar, contents panel, themes, dark diagrams, homepage, narrow window");
+    console.log("PASS: chrome and firefox: bar, contents panel, section and editor fold memory, themes, dark diagrams, homepage, narrow window");
   }
 })().catch((e) => {
   console.error(e);

@@ -24,10 +24,16 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import {
   HighlightStyle,
   bracketMatching,
+  foldable,
+  foldedRanges,
+  foldEffect,
   foldGutter,
   foldKeymap,
+  forceParsing,
   indentOnInput,
   syntaxHighlighting,
+  syntaxTree,
+  unfoldEffect,
 } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
@@ -149,9 +155,39 @@ function themeFor(dark) {
   return [view, syntaxHighlighting(style)];
 }
 
+// A source fold belongs to its Markdown heading path and opening line.
+// Fingerprint the line so the preference doesn't store snippets of code.
+// Fences often have the same opener, so include their first line of code.
+function foldAnchors(state) {
+  const { doc } = state;
+  const anchors = new Map();
+  const path = [];
+  let block = syntaxTree(state).topNode.firstChild;
+  for (let n = 1; n <= doc.lines; n++) {
+    const line = doc.line(n);
+    while (block && block.to <= line.from) block = block.nextSibling;
+    const heading = block && block.from <= line.to && /^(?:ATX|Setext)Heading(\d)$/.exec(block.name);
+    if (heading && block.from >= line.from) {
+      path.length = Number(heading[1]) - 1;
+      path.push(line.text.trim());
+    }
+    if (!line.text.trim()) continue;
+    let label = line.text;
+    if (block && block.name === "FencedCode" && block.from >= line.from && block.from <= line.to && n < doc.lines) {
+      label += "\n" + doc.line(n + 1).text;
+    }
+    // FNV-1a, over UTF-16 code units.
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < label.length; i++) hash = Math.imul(hash ^ label.charCodeAt(i), 0x01000193);
+    anchors.set(line.from, JSON.stringify([...path, hash]));
+  }
+  return anchors;
+}
+
 // createEditor mounts an editor into opts.parent. Callbacks:
 //   onSave()          Mod-s
 //   onClose()         Escape, unless the search panel is open
+//   onFolds(anchors)  the reader folded or unfolded source
 //   onDirty(dirty)    the buffer started or stopped differing from the
 //                     last text passed to markSaved / setText
 export function createEditor(opts) {
@@ -159,6 +195,29 @@ export function createEditor(opts) {
   let eol = detectEOL(opts.doc || "");
   let saved = Text.of(splitLines(opts.doc || ""));
   let dirty = false;
+  const pending = new Set(Array.isArray(opts.folds) ? opts.folds : []);
+  let restoring = false;
+
+  function restoreFolds() {
+    if (!pending.size) return;
+    const { state } = view;
+    const effects = [];
+    for (const [from, anchor] of foldAnchors(state)) {
+      if (!pending.has(anchor)) continue;
+      const range = foldable(state, from, state.doc.lineAt(from).to);
+      if (!range) continue;
+      pending.delete(anchor);
+      effects.push(foldEffect.of(range));
+    }
+    if (effects.length) {
+      restoring = true;
+      try {
+        view.dispatch({ effects });
+      } finally {
+        restoring = false;
+      }
+    }
+  }
 
   function updateDirty(state) {
     const now = !state.doc.eq(saved);
@@ -229,11 +288,31 @@ export function createEditor(opts) {
         EditorView.contentAttributes.of({ "aria-label": "Markdown source", spellcheck: "true" }),
         EditorView.updateListener.of(function (u) {
           if (u.docChanged) updateDirty(u.state);
+          if (restoring) return;
+          if (u.transactions.some(tr => tr.effects.some(e => e.is(foldEffect) || e.is(unfoldEffect)))) {
+            pending.clear();
+            const anchors = foldAnchors(u.state);
+            const folds = [];
+            foldedRanges(u.state).between(0, u.state.doc.length, from => {
+              const anchor = anchors.get(u.state.doc.lineAt(from).from);
+              if (anchor) folds.push(anchor);
+            });
+            if (opts.onFolds) opts.onFolds(folds);
+          } else if (u.docChanged) {
+            pending.clear();
+          } else if (pending.size && syntaxTree(u.startState) !== syntaxTree(u.state)) {
+            // A nested language may have loaded after the editor opened.
+            queueMicrotask(restoreFolds);
+          }
         }),
       ],
     }),
   });
 
+  if (pending.size) {
+    forceParsing(view, view.state.doc.length);
+    restoreFolds();
+  }
   return {
     view: view,
     // The buffer with the file's own line endings restored.
@@ -331,6 +410,7 @@ export function createEditor(opts) {
       view.focus();
     },
     destroy: function () {
+      pending.clear();
       view.destroy();
     },
   };
