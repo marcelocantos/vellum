@@ -37,7 +37,7 @@ func TestTestsDoNotLaunchBundlesUnlessGatekeeperAllows(t *testing.T) {
 		}
 		text := string(body)
 		if strings.Contains(text, `Command("open"`) || strings.Contains(text, `Command("open.exe"`) {
-			launches = append(launches, path)
+			launches = append(launches, filepath.ToSlash(path))
 		}
 		return nil
 	})
