@@ -157,6 +157,236 @@ async function sectionMemory(page, name, dir, origin) {
   await link("Command 0").waitFor();
 }
 
+// Identity of a remembered section. These are the cases a review of
+// 6e2cd15 found, plus a renamed heading. Each one is ordinary in a report
+// that repeats sub-headings while an agent rewrites the file.
+async function foldIdentity(page, name, dir, origin) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const storage = () => page.evaluate(() => {
+    const source = document.querySelector(".vellum-chrome").getAttribute("data-source");
+    return localStorage.getItem("vellum-sections:" + source);
+  });
+  const tocOpen = (text) => page.evaluate((text) => {
+    const a = [...document.querySelectorAll(".vellum-toc-nav a")].find((n) => n.textContent === text);
+    return !!(a && a.getBoundingClientRect().height > 0);
+  }, text);
+  const waitOpen = async (texts) => {
+    await page.waitForFunction((texts) => {
+      const open = (text) => {
+        const a = [...document.querySelectorAll(".vellum-toc-nav a")].find((n) => n.textContent === text);
+        return !!(a && a.getBoundingClientRect().height > 0);
+      };
+      return texts.every(open);
+    }, texts, { timeout: 4000 });
+  };
+  const collapseNotesAbove = async (child) => {
+    await page.evaluate((child) => {
+      const link = [...document.querySelectorAll(".vellum-toc-nav a")].find((a) => a.textContent === child);
+      const notes = link.closest(".vellum-toc-item").parentElement.closest(".vellum-toc-item");
+      notes.querySelector(":scope > .vellum-toc-row button").click();
+    }, child);
+  };
+  const report = (names) => ["# Report", ""].concat(names.flatMap((s) => [
+    "## " + s, "", "### Notes", "", "#### " + s + " evidence", "", s + " body.", "",
+  ])).join("\n");
+
+  // 1. The same Notes under two parents. Collapsing Beta's and inserting
+  // Gamma's above it must not move the collapse onto Gamma.
+  const dup = path.join(dir, "duplicate-notes.md");
+  fs.writeFileSync(dup, report(["Alpha", "Beta"]));
+  await page.goto(origin + dup);
+  await waitOpen(["Alpha evidence", "Beta evidence"]);
+  await collapseNotesAbove("Beta evidence");
+  check(!(await tocOpen("Beta evidence")) && await tocOpen("Alpha evidence"),
+    name + ": Beta's Notes did not collapse");
+  const storedBefore = await storage();
+  fs.writeFileSync(dup, report(["Alpha", "Gamma", "Beta"]));
+  await page.locator(".vellum-article h2", { hasText: /^Gamma$/ }).waitFor();
+  let shifted = false;
+  try {
+    await page.waitForFunction(() => {
+      const open = (text) => {
+        const a = [...document.querySelectorAll(".vellum-toc-nav a")].find((n) => n.textContent === text);
+        return !!(a && a.getBoundingClientRect().height > 0);
+      };
+      return open("Alpha evidence") && open("Gamma evidence") && !open("Beta evidence");
+    }, null, { timeout: 4000 });
+  } catch (e) {
+    shifted = true;
+  }
+  check(!shifted, name + ": inserting Gamma above Beta moved the collapsed Notes; before " +
+    storedBefore + "; after " + (await storage()));
+
+  // Two Notes under one parent are distinguished by a generated id today,
+  // and that id counts every Notes in the document. Inserting a Notes
+  // under an earlier parent must not move the collapse onto the other twin.
+  const twins = path.join(dir, "twin-notes.md");
+  const twinDoc = (extra) => {
+    const lines = ["# Twins", "", "## Alpha", "", "### Notes", "", "#### Alpha evidence", ""];
+    if (extra) lines.push("### Notes", "", "#### Alpha extra", "");
+    lines.push("## Beta", "", "### Notes", "", "#### Beta first", "", "### Notes", "", "#### Beta second", "");
+    return lines.join("\n");
+  };
+  fs.writeFileSync(twins, twinDoc(false));
+  await page.goto(origin + twins);
+  await waitOpen(["Beta first", "Beta second"]);
+  await collapseNotesAbove("Beta second");
+  check(!(await tocOpen("Beta second")) && await tocOpen("Beta first"),
+    name + ": the second Notes under Beta did not collapse");
+  const twinStored = await storage();
+  fs.writeFileSync(twins, twinDoc(true));
+  await page.locator(".vellum-article h4", { hasText: /^Alpha extra$/ }).waitFor();
+  let twinsHeld = false;
+  try {
+    await page.waitForFunction(() => {
+      const open = (text) => {
+        const a = [...document.querySelectorAll(".vellum-toc-nav a")].find((n) => n.textContent === text);
+        return !!(a && a.getBoundingClientRect().height > 0);
+      };
+      return open("Alpha evidence") && open("Alpha extra") && open("Beta first") && !open("Beta second");
+    }, null, { timeout: 4000 });
+    twinsHeld = true;
+  } catch (e) {
+    twinsHeld = false;
+  }
+  check(twinsHeld, name + ": inserting a Notes earlier moved Beta's collapsed twin; before " +
+    twinStored + "; after " + (await storage()));
+
+  // A renamed heading takes the default and does not pick up a sibling's choice.
+  // The child heading keeps its text; only the parent is renamed.
+  const names = path.join(dir, "renamed-notes.md");
+  const named = (second) => ["# Names", ""].concat(["Alpha", second].flatMap((s) => [
+    "## " + s, "", "### Notes", "", "#### " + s + " evidence", "",
+  ])).join("\n");
+  fs.writeFileSync(names, named("Beta"));
+  await page.goto(origin + names);
+  await waitOpen(["Alpha evidence", "Beta evidence"]);
+  await collapseNotesAbove("Alpha evidence");
+  check(!(await tocOpen("Alpha evidence")), name + ": Alpha's Notes did not collapse");
+  fs.writeFileSync(names, named("Beta").replace("## Alpha", "## Later"));
+  await page.locator(".vellum-article h2", { hasText: /^Later$/ }).waitFor();
+  let renamedOk = false;
+  try {
+    await page.waitForFunction(() => {
+      const open = (text) => {
+        const a = [...document.querySelectorAll(".vellum-toc-nav a")].find((n) => n.textContent === text);
+        return !!(a && a.getBoundingClientRect().height > 0);
+      };
+      // The renamed parent's child is still "Alpha evidence". It must open.
+      return open("Alpha evidence") && open("Beta evidence");
+    }, null, { timeout: 4000 });
+    renamedOk = true;
+  } catch (e) {
+    renamedOk = false;
+  }
+  check(renamedOk, name + ": a renamed heading kept a choice or took a sibling's; storage " + (await storage()));
+
+  // 2. Two fences that open the same way. Folding the second must not
+  // come back as the first folded.
+  const fences = path.join(dir, "same-fences.md");
+  fs.writeFileSync(fences, ["# Folds", "", "## Work", "", "```text", "same line", "alpha", "```", "", "```text", "same line", "beta", "```", ""].join("\n"));
+  await page.goto(origin + fences);
+  await page.locator(".vellum-article h2", { hasText: "Work" }).waitFor();
+  await page.locator('[data-vellum="edit"]').click();
+  await page.locator(".cm-editor").waitFor();
+  const clicked = await page.evaluate(() => {
+    const lines = [...document.querySelectorAll(".cm-content .cm-line")];
+    const opens = lines.filter((l) => l.textContent.startsWith("```text"));
+    const line = opens[1];
+    if (!line) return "openers " + opens.length;
+    const gutter = [...document.querySelectorAll(".cm-foldGutter .cm-gutterElement")];
+    const rect = line.getBoundingClientRect();
+    const cell = gutter.find((g) => {
+      const r = g.getBoundingClientRect();
+      return r.bottom > rect.top + 1 && r.top < rect.bottom - 1;
+    });
+    if (!cell) return "no gutter cell";
+    const marker = cell.querySelector("[title='Fold line']");
+    if (!marker) return "titles " + [...cell.querySelectorAll("[title]")].map((e) => e.getAttribute("title")).join(",");
+    marker.click();
+    return "ok";
+  });
+  check(clicked === "ok", name + ": could not fold the second fence (" + clicked + ")");
+  if (clicked === "ok") {
+    await page.reload();
+    await page.locator('[data-vellum="edit"]').click();
+    await page.locator(".cm-editor").waitFor();
+    let foldedSecond = false;
+    let seen = "";
+    try {
+      await page.waitForFunction(() => {
+        const lines = [...document.querySelectorAll(".cm-content .cm-line")].map((l) => l.textContent);
+        return lines.includes("alpha") && !lines.includes("beta");
+      }, null, { timeout: 4000 });
+      foldedSecond = true;
+    } catch (e) {
+      seen = await page.evaluate(() => [...document.querySelectorAll(".cm-content .cm-line")].map((l) => l.textContent).join(" | "));
+    }
+    check(foldedSecond, name + ": folding the second fence restored the first; lines " + seen);
+    await page.locator('[data-vellum="ed-close"]').click();
+  }
+
+  // 3. Two Notes disclosures. Editing a paragraph inside the open one
+  // must not close it.
+  const discs = path.join(dir, "duplicate-details.md");
+  const disc = (second) => ["# Handbook", "", "## Alpha", "",
+    "<details><summary>Notes</summary><p>First body</p></details>", "",
+    "<details><summary>Notes</summary><p>" + second + "</p></details>", ""].join("\n");
+  fs.writeFileSync(discs, disc("Second body"));
+  await page.goto(origin + discs);
+  await page.locator("summary").nth(1).waitFor();
+  await page.locator("summary").nth(1).click();
+  await page.locator("details p", { hasText: "Second body" }).waitFor();
+  fs.writeFileSync(discs, disc("Second body edited"));
+  await page.waitForFunction(() => document.querySelector(".vellum-article").textContent.includes("Second body edited"));
+  check(await page.locator("details p", { hasText: "Second body edited" }).isVisible(),
+    name + ": editing inside an open Notes closed it");
+  check(!(await page.locator("details p", { hasText: "First body" }).isVisible()),
+    name + ": the other Notes opened when its sibling was edited");
+
+  // A heading that is missing for one view keeps its choice, so a file
+  // rewritten in two steps does not lose it. Missing on the next view too,
+  // the choice is dropped.
+  const prune = path.join(dir, "prune-sections.md");
+  const pruned = (stay, gone) => ["# Prune", "", "## Stay", "", stay, "", "### Stay child", ""].concat(gone ? ["## Gone", "", "### Gone child", ""] : []).join("\n");
+  fs.writeFileSync(prune, pruned("one", true));
+  await page.goto(origin + prune);
+  await waitOpen(["Stay child", "Gone child"]);
+  await page.evaluate(() => {
+    const link = [...document.querySelectorAll(".vellum-toc-nav a")].find((a) => a.textContent === "Gone child");
+    const item = link.closest(".vellum-toc-item").parentElement.closest(".vellum-toc-item");
+    item.querySelector(":scope > .vellum-toc-row button").click();
+  });
+  check(!(await tocOpen("Gone child")), name + ": Gone did not collapse");
+  fs.writeFileSync(prune, pruned("two", false));
+  await page.waitForFunction(() => document.querySelector(".vellum-article").textContent.includes("\ntwo") || document.querySelector(".vellum-article").innerText.includes("two"));
+  const afterOneMiss = await storage();
+  check(afterOneMiss && afterOneMiss.includes("Gone"), name + ": a heading missing for one view lost its choice; storage " + afterOneMiss);
+  fs.writeFileSync(prune, pruned("three", true));
+  await page.waitForFunction(() => document.querySelector(".vellum-article").textContent.includes("three"));
+  let cameBack = false;
+  try {
+    await page.waitForFunction(() => {
+      const open = (text) => {
+        const a = [...document.querySelectorAll(".vellum-toc-nav a")].find((n) => n.textContent === text);
+        return !!(a && a.getBoundingClientRect().height > 0);
+      };
+      return open("Stay child") && !open("Gone child");
+    }, null, { timeout: 4000 });
+    cameBack = true;
+  } catch (e) {
+    cameBack = false;
+  }
+  check(cameBack, name + ": a heading removed and put back in two steps lost its collapse; storage " + (await storage()));
+  fs.writeFileSync(prune, pruned("four", false));
+  await page.waitForFunction(() => document.querySelector(".vellum-article").textContent.includes("four"));
+  fs.writeFileSync(prune, pruned("five", false));
+  await page.waitForFunction(() => document.querySelector(".vellum-article").textContent.includes("five"));
+  const afterTwoMisses = await storage();
+  check(!afterTwoMisses || !afterTwoMisses.includes("Gone"),
+    name + ": a heading gone for two views left its choice stored; storage " + afterTwoMisses);
+}
+
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vellum-chrome-journey-"));
   const doc = path.join(dir, "journey.md");
@@ -167,7 +397,9 @@ async function sectionMemory(page, name, dir, origin) {
   const origin = "http://127.0.0.1:" + port;
   const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port], { stdio: "inherit", env: isolatedEnv({ HOME: path.join(dir, "home") }) });
   try {
-    for (const [name, opts] of [["chromium", { channel: "chrome" }], ["firefox", {}]]) {
+    const browsers = [["chromium", { channel: "chrome" }], ["firefox", {}]]
+      .filter(([n]) => !process.env.VELLUM_JOURNEY_BROWSER || process.env.VELLUM_JOURNEY_BROWSER === n);
+    for (const [name, opts] of browsers) {
       const browser = await pw[name].launch({ headless: true, ...opts });
       try {
         const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -180,6 +412,10 @@ async function sectionMemory(page, name, dir, origin) {
             if (attempt >= 50) throw e;
             await new Promise((r) => setTimeout(r, 100));
           }
+        }
+        if (process.env.VELLUM_JOURNEY_ONLY === "identity") {
+          await foldIdentity(page, name, dir, origin);
+          continue;
         }
         await page.waitForSelector(".vellum-toc-nav a");
         // The contents panel fills itself a level at a time.
@@ -332,6 +568,7 @@ async function sectionMemory(page, name, dir, origin) {
 
         await page.setViewportSize({ width: 1440, height: 900 });
         await sectionMemory(page, name, dir, origin);
+        await foldIdentity(page, name, dir, origin);
 
         // A document without headings has no panel and no toggle.
         await page.goto(origin + plain);

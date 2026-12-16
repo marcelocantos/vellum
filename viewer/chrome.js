@@ -72,6 +72,9 @@
   // Only reader choices belong here. In particular, opening a details
   // element in the source and fitting the contents to the window aren't
   // choices. Merge changes so two tabs can remember different sections.
+  // A choice whose section has been gone for two views is dropped
+  // (reconcileSections): one rewrite of the file does not forget it, and
+  // a heading that has moved on does not stay forever.
   const sectionsKey = "vellum-sections:" + source;
   function readSections() {
     try {
@@ -82,12 +85,15 @@
     }
     return {};
   }
-  function remember(changes) {
+  function writeSections(value) {
     try {
-      localStore.setItem(sectionsKey, JSON.stringify({ ...readSections(), ...changes }));
+      localStore.setItem(sectionsKey, JSON.stringify(value));
     } catch (e) {
       console.warn("Vellum could not save section preferences", e);
     }
+  }
+  function remember(changes) {
+    writeSections({ ...readSections(), ...changes });
   }
   const sections = readSections();
   const narrow = window.matchMedia("(max-width: 880px)");
@@ -1001,49 +1007,84 @@
     remember(changes);
   }
 
-  // Walk the outline in document order. Scope anonymous disclosures by
-  // their enclosing summaries and headings, even on pages with no TOC.
+  // Walk the outline in document order. A heading's identity is the text
+  // of it and its ancestors. A disclosure's is that path plus its summary,
+  // never its body and never an id the renderer generated. Two that share
+  // a base are ordered among themselves (assignSectionKeys). Scope
+  // disclosures by their enclosing summaries and headings, even on pages
+  // with no TOC, so a heading inside one stays under it.
   function sectionPaths() {
     const paths = new Map();
-    const seen = new Set();
-    const repeated = new Set();
     const outlines = new Map([[null, { scope: [], stack: [] }]]);
+    const items = [];
     const observer = new MutationObserver(function (records) {
       const changes = {};
-      for (const { target } of records) changes[paths.get(target)] = target.open;
+      for (const { target } of records) {
+        const key = paths.get(target);
+        if (key) changes[key] = target.open;
+      }
       remember(changes);
     });
     for (const el of article.querySelectorAll("h1,h2,h3,h4,h5,h6,details")) {
       if (el.closest(".vellum-contents")) continue;
-      const { scope, stack } = outlines.get(el.parentElement.closest("details"));
+      const outline = outlines.get(el.parentElement.closest("details"));
+      if (!outline) continue;
+      const { scope, stack } = outline;
       if (el.tagName !== "DETAILS") {
         const level = headingLevel(el);
         while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
-        stack.push({ level, label: el.textContent.trim() || el.id });
-        paths.set(el, JSON.stringify(["toc", ...scope, stack.map(h => h.label)]));
+        stack.push({ level, label: el.textContent.trim() });
+        items.push({ el: el, base: ["toc", ...scope, stack.map(function (h) { return h.label; })] });
       } else {
         const summary = el.querySelector(":scope > summary");
-        const anchor = el.id || (summary && summary.id);
-        const label = (summary && summary.textContent.trim()) || el.textContent.trim();
-        const path = anchor ? [anchor] : [...scope, stack.map(h => h.label), label];
+        const label = (summary && summary.textContent.trim()) || "";
+        const path = [...scope, stack.map(function (h) { return h.label; }), label];
         outlines.set(el, { scope: path, stack: [] });
-        paths.set(el, JSON.stringify(["details", ...path]));
+        const legacyId = el.id || (summary && summary.id) || "";
+        items.push({ el: el, base: ["details", ...path], legacyId: legacyId, body: el.textContent.trim() });
       }
-      const key = paths.get(el);
-      if (seen.has(key)) repeated.add(key);
-      seen.add(key);
     }
-    for (const [el, path] of paths) {
-      // Repeated siblings need a further anchor. Prefer the document's
-      // identifier, falling back to the text for unnamed disclosures.
-      const key = repeated.has(path) ? JSON.stringify([path, el.id || el.textContent.trim()]) : path;
-      paths.set(el, key);
-      if (el.tagName !== "DETAILS") continue;
-      if (typeof sections[key] === "boolean") el.open = sections[key];
+    const keyed = assignSectionKeys(items.map(function (item) { return { base: item.base }; }));
+    const bodyCount = new Map();
+    for (let i = 0; i < items.length; i++) {
+      if (!items[i].body) continue;
+      const mark = JSON.stringify(items[i].base) + "\n" + items[i].body;
+      bodyCount.set(mark, (bodyCount.get(mark) || 0) + 1);
+    }
+    const saved = readSections();
+    let adopted = null;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const key = keyed[i].key;
+      paths.set(item.el, key);
+      if (item.el.tagName !== "DETAILS") continue;
+      let value = typeof saved[key] === "boolean" ? saved[key] : undefined;
+      // A disclosure 6e2cd15 stored by its id, or by its full text when
+      // the summary was repeated, maps across when that still names one
+      // disclosure. A generated heading id does not: it counts position.
+      if (value === undefined && item.legacyId) {
+        const old = JSON.stringify(["details", item.legacyId]);
+        if (typeof saved[old] === "boolean") value = saved[old];
+      }
+      if (value === undefined && item.body && keyed[i].identical > 1) {
+        const mark = JSON.stringify(item.base) + "\n" + item.body;
+        const old = JSON.stringify([JSON.stringify(item.base), item.body]);
+        if (bodyCount.get(mark) === 1 && typeof saved[old] === "boolean") value = saved[old];
+      }
+      if (typeof value === "boolean" && value !== saved[key]) {
+        if (!adopted) adopted = Object.assign({}, saved);
+        adopted[key] = value;
+      }
+      if (typeof value === "boolean") item.el.open = value;
       // Observe only subsequent mutations. The browser queues toggle
       // events both for markup with 'open' and for our own restoration.
-      observer.observe(el, { attributes: true, attributeFilter: ["open"] });
+      observer.observe(item.el, { attributes: true, attributeFilter: ["open"] });
     }
+    if (adopted) writeSections(adopted);
+    const present = [];
+    for (let i = 0; i < keyed.length; i++) present.push(keyed[i].key);
+    const pruned = reconcileSections(readSections(), present);
+    if (pruned) writeSections(pruned);
     return paths;
   }
 
@@ -1869,7 +1910,14 @@
           parent: editorHost,
           doc: src.text,
           folds: readSections().folds,
-          onFolds: folds => remember({ folds }),
+          onFolds: function (folds, present) {
+            if (!present) {
+              remember({ folds: folds });
+              return;
+            }
+            const next = reconcileFolds(readSections(), folds, present);
+            if (next) writeSections(next);
+          },
           dark: effectiveDark(),
           onSave: saveEditor,
           onClose: closeEditor,

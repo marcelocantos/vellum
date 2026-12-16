@@ -60,8 +60,10 @@ const require = createRequire(new URL("../editor/package.json", import.meta.url)
 const { JSDOM, VirtualConsole } = require("jsdom");
 
 const chromePath = fileURLToPath(new URL("../viewer/chrome.js", import.meta.url));
+const identityPath = fileURLToPath(new URL("../viewer/section-identity.js", import.meta.url));
 const chromeSource = readFileSync(chromePath, "utf8");
-const chromeScript = new vm.Script(chromeSource, {
+const identitySource = readFileSync(identityPath, "utf8").replaceAll(/^export /gm, "");
+const chromeScript = new vm.Script(chromeSource + "\n" + identitySource, {
   filename: chromePath,
   importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
 });

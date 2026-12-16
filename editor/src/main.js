@@ -38,6 +38,7 @@ import {
 import { languages } from "@codemirror/language-data";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { highlightSelectionMatches, searchKeymap, searchPanelOpen } from "@codemirror/search";
+import { assignSectionKeys, foldSignature } from "../../viewer/section-identity.js";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { tags as t } from "@lezer/highlight";
 
@@ -158,9 +159,11 @@ function themeFor(dark) {
 // A source fold belongs to its Markdown heading path and opening line.
 // Fingerprint the line so the preference doesn't store snippets of code.
 // Fences often have the same opener, so include their first line of code.
+// Two lines with the same path and fingerprint are ordered among
+// themselves, so a saved fold is not applied to the first of them.
 function foldAnchors(state) {
   const { doc } = state;
-  const anchors = new Map();
+  const collected = [];
   const path = [];
   let block = syntaxTree(state).topNode.firstChild;
   for (let n = 1; n <= doc.lines; n++) {
@@ -176,12 +179,22 @@ function foldAnchors(state) {
     if (block && block.name === "FencedCode" && block.from >= line.from && block.from <= line.to && n < doc.lines) {
       label += "\n" + doc.line(n + 1).text;
     }
-    // FNV-1a, over UTF-16 code units.
-    let hash = 0x811c9dc5;
-    for (let i = 0; i < label.length; i++) hash = Math.imul(hash ^ label.charCodeAt(i), 0x01000193);
-    anchors.set(line.from, JSON.stringify([...path, hash]));
+    collected.push({ from: line.from, base: [...path, foldSignature(label)] });
   }
+  const keyed = assignSectionKeys(collected);
+  const anchors = new Map();
+  for (let i = 0; i < collected.length; i++) anchors.set(collected[i].from, keyed[i].key);
   return anchors;
+}
+
+function foldedAnchors(state) {
+  const anchors = foldAnchors(state);
+  const folds = [];
+  foldedRanges(state).between(0, state.doc.length, (from) => {
+    const anchor = anchors.get(state.doc.lineAt(from).from);
+    if (anchor) folds.push(anchor);
+  });
+  return { folds: folds, present: [...anchors.values()] };
 }
 
 // createEditor mounts an editor into opts.parent. Callbacks:
@@ -199,23 +212,28 @@ export function createEditor(opts) {
   let restoring = false;
 
   function restoreFolds() {
-    if (!pending.size) return;
     const { state } = view;
-    const effects = [];
-    for (const [from, anchor] of foldAnchors(state)) {
-      if (!pending.has(anchor)) continue;
-      const range = foldable(state, from, state.doc.lineAt(from).to);
-      if (!range) continue;
-      pending.delete(anchor);
-      effects.push(foldEffect.of(range));
-    }
-    if (effects.length) {
-      restoring = true;
-      try {
-        view.dispatch({ effects });
-      } finally {
-        restoring = false;
+    if (pending.size) {
+      const effects = [];
+      for (const [from, anchor] of foldAnchors(state)) {
+        if (!pending.has(anchor)) continue;
+        const range = foldable(state, from, state.doc.lineAt(from).to);
+        if (!range) continue;
+        pending.delete(anchor);
+        effects.push(foldEffect.of(range));
       }
+      if (effects.length) {
+        restoring = true;
+        try {
+          view.dispatch({ effects });
+        } finally {
+          restoring = false;
+        }
+      }
+    }
+    if (opts.onFolds) {
+      const now = foldedAnchors(view.state);
+      opts.onFolds(now.folds, now.present);
     }
   }
 
@@ -291,13 +309,10 @@ export function createEditor(opts) {
           if (restoring) return;
           if (u.transactions.some(tr => tr.effects.some(e => e.is(foldEffect) || e.is(unfoldEffect)))) {
             pending.clear();
-            const anchors = foldAnchors(u.state);
-            const folds = [];
-            foldedRanges(u.state).between(0, u.state.doc.length, from => {
-              const anchor = anchors.get(u.state.doc.lineAt(from).from);
-              if (anchor) folds.push(anchor);
-            });
-            if (opts.onFolds) opts.onFolds(folds);
+            if (opts.onFolds) {
+              const now = foldedAnchors(u.state);
+              opts.onFolds(now.folds, now.present);
+            }
           } else if (u.docChanged) {
             pending.clear();
           } else if (pending.size && syntaxTree(u.startState) !== syntaxTree(u.state)) {
@@ -309,10 +324,10 @@ export function createEditor(opts) {
     }),
   });
 
-  if (pending.size) {
-    forceParsing(view, view.state.doc.length);
-    restoreFolds();
-  }
+  // Parse before reading anchors, including when nothing is folded, so a
+  // fold whose heading the tree has not seen yet is not treated as gone.
+  forceParsing(view, view.state.doc.length);
+  restoreFolds();
   return {
     view: view,
     // The buffer with the file's own line endings restored.

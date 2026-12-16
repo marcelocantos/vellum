@@ -40,6 +40,9 @@ var chromeCSS string
 //go:embed chrome.js
 var chromeJS string
 
+//go:embed section-identity.js
+var sectionIdentityJS string
+
 //go:embed favicon.svg
 var faviconSVG string
 
@@ -263,8 +266,20 @@ func chromeThemeInitScript(nonce string) string {
 	return `<script nonce="` + html.EscapeString(nonce) + `">(function(){try{var k='vellum-theme',t=localStorage.getItem(k),o=['dark','system','light'];document.documentElement.dataset.vellumTheme=o.indexOf(t)>=0?t:'system';}catch(e){document.documentElement.dataset.vellumTheme='system';}})();</script>` + "\n"
 }
 
+// classicIdentityJS is section-identity.js without its ESM exports, so it
+// can follow chrome.js in one classic script. The function declarations
+// are hoisted; chrome.js calls them.
+func classicIdentityJS() string {
+	var b strings.Builder
+	for _, line := range strings.Split(sectionIdentityJS, "\n") {
+		b.WriteString(strings.TrimPrefix(line, "export "))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 func chromeScriptTag(nonce string) string {
-	return `<script nonce="` + html.EscapeString(nonce) + `">` + "\n" + chromeJS + "\n</script>\n"
+	return `<script nonce="` + html.EscapeString(nonce) + `">` + "\n" + chromeJS + "\n" + classicIdentityJS() + "</script>\n"
 }
 
 // lineIcon is a 16px line icon drawn from 24-unit paths, in the current

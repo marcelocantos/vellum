@@ -211,9 +211,13 @@ an external file-change reload keeps keyboard focus on that box.
 
 Vellum remembers which contents branches, disclosure blocks and source
 folds you opened or closed for each document in this browser. Reloading or
-reopening the file restores your choices. Untouched sections follow the
-document and window defaults. In a sandboxed T3 frame, preferences last
-only as long as the frame.
+reopening the file restores your choices. A choice follows the section's
+headings, from the top of the document down to the section, so the same
+title under two parents stays separate; two sections that share that
+whole path are remembered in the order they appear. Untouched sections
+follow the document and window defaults. A choice is kept through one
+view that does not contain the section, and dropped on the next. In a
+sandboxed T3 frame, preferences last only as long as the frame.
 
 The pencil
 (or the `e` key) opens the Markdown source in a modal CodeMirror 6
