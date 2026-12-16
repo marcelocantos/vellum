@@ -454,6 +454,43 @@ async function readerPlace(page, name, dir, origin) {
     await page.waitForFunction(text => document.querySelector(".vellum-article")?.textContent.includes(text),
       token, { polling: 25, timeout: 10000 });
   };
+  // Every revision must reach the screen. Alternating a paragraph above
+  // the reader exposes fractional errors that compound on each round trip.
+  const alternating = path.join(dir, "alternating-" + name + ".md");
+  fs.writeFileSync(alternating, docOf(""));
+  await page.goto(origin + alternating);
+  await paint();
+  await follow("Gamma");
+  await park("gamma-held", -91);
+  const start = await offset("p", "gamma-held");
+  let worst = 0;
+  let finalOffset = start;
+  for (let revision = 1; revision <= 60; revision++) {
+    const token = "Alternating revision " + revision + ".";
+    fs.writeFileSync(alternating, docOf(revision % 2 ? "An extra line above the passage." : "") + "\n\n" + token);
+    await revised(token);
+    await paint();
+    finalOffset = await offset("p", "gamma-held");
+    worst = Math.max(worst, Math.abs(finalOffset - start));
+    check(new URL(page.url()).hash === "#gamma", name + ": lost #gamma at " + token);
+  }
+  console.log(name + ": 60 alternating rewrites, start " + start + "px, end " + finalOffset + "px, maximum drift " + worst + "px");
+  check(worst <= 1, name + ": alternating rewrites moved the passage by " + worst + "px");
+
+  // Two insertions followed by a removal need not cancel when every
+  // restored position is rounded independently.
+  for (let revision = 1; revision <= 9; revision++) {
+    const token = "Three heights " + revision + ".";
+    const extra = "An extra line above the passage.\n\n".repeat(revision % 3);
+    fs.writeFileSync(alternating, docOf(extra) + "\n\n" + token);
+    await revised(token);
+    await paint();
+    const drift = Math.abs(await offset("p", "gamma-held") - start);
+    check(drift <= 1, name + ": " + token + " drifted " + drift + "px");
+  }
+
+  if (process.env.VELLUM_JOURNEY_ONLY === "drift") return;
+
   await page.goto(origin + file);
   await paint();
   check(await pane.evaluate(el => !CSS.supports("overflow-anchor", "none") || getComputedStyle(el).overflowAnchor === "none"),
@@ -590,41 +627,6 @@ async function readerPlace(page, name, dir, origin) {
     else check(await pane.evaluate(el => el.scrollTop === 0), name + ": restored invalid place " + JSON.stringify(bad));
   }
 
-  // Every revision must reach the screen. Alternating a paragraph above
-  // the reader exposes fractional errors that compound on each round trip.
-  const alternating = path.join(dir, "alternating-" + name + ".md");
-  fs.writeFileSync(alternating, docOf(""));
-  await page.goto(origin + alternating);
-  await paint();
-  await follow("Gamma");
-  await park("gamma-held", -91);
-  const start = await offset("p", "gamma-held");
-  let worst = 0;
-  let end = start;
-  for (let revision = 1; revision <= 60; revision++) {
-    const token = "Alternating revision " + revision + ".";
-    fs.writeFileSync(alternating, docOf(revision % 2 ? "An extra line above the passage." : "") + "\n\n" + token);
-    await revised(token);
-    await paint();
-    end = await offset("p", "gamma-held");
-    worst = Math.max(worst, Math.abs(end - start));
-    check(new URL(page.url()).hash === "#gamma", name + ": lost #gamma at " + token);
-  }
-  console.log(name + ": 60 alternating rewrites, start " + start + "px, end " + end + "px, maximum drift " + worst + "px");
-  check(worst <= 1, name + ": alternating rewrites moved the passage by " + worst + "px");
-
-  // Two insertions followed by a removal need not cancel when every
-  // restored position is rounded independently.
-  for (let revision = 1; revision <= 9; revision++) {
-    const token = "Three heights " + revision + ".";
-    const extra = "An extra line above the passage.\n\n".repeat(revision % 3);
-    fs.writeFileSync(alternating, docOf(extra) + "\n\n" + token);
-    await revised(token);
-    await paint();
-    const drift = Math.abs(await offset("p", "gamma-held") - start);
-    check(drift <= 1, name + ": " + token + " drifted " + drift + "px");
-  }
-
   // Force one watch notification before the first paint of the updated
   // document. Real bursts below exercise the same race without intervention.
   const race = path.join(dir, "unpainted-" + name + ".md");
@@ -706,7 +708,7 @@ async function readerPlace(page, name, dir, origin) {
       }
     }
     for (const [name, opts] of readers) {
-      if (name === "webkit" || process.env.VELLUM_JOURNEY_ONLY === "place") continue;
+      if (name === "webkit" || ["place", "drift"].includes(process.env.VELLUM_JOURNEY_ONLY)) continue;
       const browser = await pw[name].launch({ headless: true, ...opts });
       try {
         const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });

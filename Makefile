@@ -65,7 +65,9 @@ test-raster-fit:
 # The viewer's chrome in a real browser: the bar's name and title, the contents
 # panel's section tracking and narrow-window drawer, themes, dark diagrams,
 # the homepage link.
+# VELLUM_JOURNEY_ONLY=drift runs just the rewrite checks from the same file.
 test-chrome:
+	node --check scripts/viewer-chrome-journey.cjs
 	go build -o "$(JOURNEY_BUILD_DIR)/vellum-chrome-journey" ./cmd/vellum
 	$(NO_T3) VELLUM_BINARY="$(JOURNEY_BUILD_DIR)/vellum-chrome-journey" $(ROOTS_CHECK) node scripts/viewer-chrome-journey.cjs
 
