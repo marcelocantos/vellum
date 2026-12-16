@@ -438,6 +438,10 @@
   const headingMeta = new Map();
   let anchor = null;
   let viewerY = null;
+  // The browser can only realise some scroll positions. Keep the fraction
+  // it lost until the reader moves, so the next restore starts from the
+  // intended passage offset instead of compounding the last rounding error.
+  let scrollRemainder = 0;
   let reloading = false;
   let pendingPlace = null;
   let fragmentTarget = null;
@@ -618,8 +622,9 @@
     // a short inline span still identifies the passage.
     const before = Math.min(32, charAt);
     const quote = passage ? passage.el.textContent.slice(charAt - before, charAt + 80) : "";
+    const remainder = scrollPane.scrollTop === viewerY ? scrollRemainder : 0;
     return {
-      offset: passage ? scrollPane.getBoundingClientRect().top - passageTop(passage) : 0,
+      offset: passage ? scrollPane.getBoundingClientRect().top - passageTop(passage) + remainder : 0,
       y: scrollPane.scrollTop,
       quote: quote,
       charAt: charAt,
@@ -635,11 +640,12 @@
 
   function pinAnchor() {
     anchor = passageAtTop();
-    if (anchor) anchor.offset = scrollPane.getBoundingClientRect().top - passageTop(anchor);
+    if (anchor) anchor.offset = scrollPane.getBoundingClientRect().top - passageTop(anchor) + scrollRemainder;
   }
 
   function moveReader(apply) {
     if (!scrollPane) return;
+    scrollRemainder = 0;
     apply();
     viewerY = scrollPane.scrollTop;
     pinAnchor();
@@ -653,8 +659,10 @@
         editorIsOpen() || scrollPane.clientHeight < 1) return;
     const delta = passageTop(anchor) - scrollPane.getBoundingClientRect().top + anchor.offset;
     if (Math.abs(delta) < 1) return;
-    scrollPane.scrollTop += delta;
+    const next = Math.max(0, Math.min(scrollPane.scrollHeight - scrollPane.clientHeight, scrollPane.scrollTop + delta));
+    scrollPane.scrollTop = next;
     viewerY = scrollPane.scrollTop;
+    scrollRemainder = next - viewerY;
   }
 
   function cancelHistory() {
@@ -719,7 +727,7 @@
         'input[type=checkbox][data-task-index="' + CSS.escape(String(focus.taskIndex)) + '"]'
       );
     } else if (focus.id) {
-      el = document.getElementById(focus.id);
+      el = fragmentTarget?.id === focus.id ? fragmentTarget.el : document.getElementById(focus.id);
     }
     if (el && article.contains(el) && typeof el.focus === "function") el.focus({ preventScroll: true });
   }
@@ -787,8 +795,9 @@
       if (found) {
         const paneTop = scrollPane.getBoundingClientRect().top;
         const delta = passageTop(found) - paneTop;
-        const next = scrollPane.scrollTop + delta + (pos.offset || 0);
-        scrollPane.scrollTop = Math.max(0, Math.min(max, next));
+        const next = Math.max(0, Math.min(max, scrollPane.scrollTop + delta + pos.offset));
+        scrollPane.scrollTop = next;
+        scrollRemainder = next - scrollPane.scrollTop;
         return;
       }
       if (heading) {
@@ -2543,6 +2552,7 @@
     scrollPane.addEventListener("scroll", function () {
       if (scrollPane.scrollTop === viewerY) return;
       viewerY = null;
+      scrollRemainder = 0;
       pinAnchor();
       rememberHistory();
     }, { passive: true });
