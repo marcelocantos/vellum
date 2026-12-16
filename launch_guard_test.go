@@ -52,9 +52,9 @@ func TestTestsDoNotLaunchBundlesUnlessGatekeeperAllows(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(body)
-	assess := strings.Index(src, `Command("spctl"`)
+	assess := strings.Index(src, "launchRefusal(")
 	launch := strings.Index(src, `Command("open"`)
 	if assess < 0 || launch < 0 || assess > launch {
-		t.Fatal("openTrustedApp must run spctl --assess before open")
+		t.Fatal("openTrustedApp must run launchRefusal before open")
 	}
 }

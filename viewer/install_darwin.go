@@ -158,6 +158,31 @@ func writeAppBundle(appPath, vellumPath string) error {
 	if err := compileApplet(launcherPath); err != nil {
 		return err
 	}
+	// The compiler's signature covers only the executable. Info.plist is
+	// unbound, codesign --verify --strict fails ("code has no resources
+	// but signature indicates they must be present"), and Launch Services
+	// registers the bundle launch-disabled. Sealing the whole bundle with
+	// an ad-hoc signature uses no identity and no keychain.
+	if err := sealBundle(appPath); err != nil {
+		return err
+	}
+	return nil
+}
+
+// sealBundle replaces the linker signature with an ad-hoc signature over
+// the whole bundle. `--sign -` names no identity, so codesign does not
+// touch the keychain and cannot prompt.
+func sealBundle(appPath string) error {
+	cmd := exec.Command("codesign", "--force", "--sign", "-", appPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("sealing %s: %v\n%s", appPath, err, strings.TrimSpace(string(out)))
+	}
+	verify := exec.Command("codesign", "--verify", "--strict", appPath)
+	vout, verr := verify.CombinedOutput()
+	if verr != nil {
+		return fmt.Errorf("sealed %s does not verify: %v\n%s", appPath, verr, strings.TrimSpace(string(vout)))
+	}
 	return nil
 }
 
