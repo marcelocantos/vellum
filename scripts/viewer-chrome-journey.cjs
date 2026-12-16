@@ -7,8 +7,8 @@
 // dark theme Mermaid diagrams are recoloured, each under its own SVG id.
 //
 // Playwright comes from editor/node_modules (`npm ci` there), with Chrome
-// and Playwright's Firefox (`npx playwright install firefox`). The diagram
-// checks need mmdc.
+// and Playwright’s Firefox and WebKit (npx playwright install firefox webkit).
+// WebKit runs the reader journey. The diagram checks need mmdc.
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -387,6 +387,248 @@ async function foldIdentity(page, name, dir, origin) {
     name + ": a heading gone for two views left its choice stored; storage " + afterTwoMisses);
 }
 
+// The reader moves only when they ask. History entries remember the
+// passage, an automatic re-render keeps it on screen, and a browser
+// reload with a hash goes to that hash. Offsets are pixels of the
+// element crossing the top of the pane.
+async function readerPlace(page, name, dir, origin) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const filler = "Filler prose so the section is taller than the pane. ".repeat(3);
+  const tail = "Tail prose so this passage can sit above the fold. ".repeat(40);
+  const held = (id) => Array.from({ length: 24 }, (_, i) =>
+    id + "-held-passage line " + i + " stays on screen while the reader moves.").join(" ");
+  const section = (name, body) => ["## " + name, "", filler, "", body, "", tail, ""].join("\n");
+  const docOf = (gammaExtra) => [
+    "# Place",
+    "",
+    "Jump to [Beta](#beta), [Gamma](#gamma) and [Delta](#delta).",
+    "",
+    "## Alpha",
+    "",
+    "<details><summary>Extra above</summary>",
+    "Hidden bulk. ".repeat(40),
+    "</details>",
+    "",
+    filler,
+    "",
+    section("Beta", held("beta")),
+    section("Gamma", [gammaExtra, held("gamma")].filter(Boolean).join("\n\n")),
+    section("Delta", held("delta")),
+  ].join("\n");
+  const file = path.join(dir, `place-${name}.md`);
+  fs.writeFileSync(file, docOf(""));
+  // Force the viewer to compensate for reflow itself, including after reloads.
+  await page.addInitScript(() => {
+    document.addEventListener("DOMContentLoaded", () => {
+      const pane = document.getElementById("vellum-scroll");
+      if (pane) pane.style.overflowAnchor = "none";
+    });
+  });
+  const pane = page.locator("#vellum-scroll");
+  const paint = () => page.evaluate(() => new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  }));
+  const offset = (selector, marker) => page.locator(".vellum-article " + selector, { hasText: marker }).first()
+    .evaluate(el => el.getBoundingClientRect().top - document.getElementById("vellum-scroll").getBoundingClientRect().top);
+  const expectPlace = async (marker, y, why, selector = "p", hash) => {
+    await paint();
+    const actual = await offset(selector, marker);
+    const fragment = new URL(page.url()).hash;
+    check(Math.abs(actual - y) <= 3 && (hash === undefined || fragment === hash),
+      name + ": " + why + " put " + marker + " at " + actual + "px " + fragment + ", wanted " + y + "px " + (hash || ""));
+  };
+  const park = async (marker, y, selector = "p") => {
+    const delta = await offset(selector, marker) - y;
+    await pane.evaluate((el, delta) => { el.scrollTop += delta; }, delta);
+    await expectPlace(marker, y, "setup", selector);
+  };
+  const follow = async label => {
+    await page.locator(".vellum-article a", { hasText: label }).evaluate(a => a.click());
+    await expectPlace(label, 4, "link", "h2", "#" + label.toLowerCase());
+  };
+  const go = async dir => {
+    if (dir === "back") await page.goBack({ timeout: 5000 });
+    else await page.goForward({ timeout: 5000 });
+  };
+  const revised = async token => {
+    await page.waitForFunction(text => document.querySelector(".vellum-article")?.textContent.includes(text),
+      token, { polling: 25, timeout: 10000 });
+  };
+  await page.goto(origin + file);
+  await paint();
+  check(await pane.evaluate(el => !CSS.supports("overflow-anchor", "none") || getComputedStyle(el).overflowAnchor === "none"),
+    name + ": browser anchoring is still enabled");
+  await follow("Beta");
+  await pane.evaluate(el => { el.scrollTop += 350; });
+  await paint();
+  await pane.evaluate(el => { el.scrollTop -= 350; });
+  await expectPlace("Beta", 4, "scroll straight back", "h2");
+  await park("beta-held", -30);
+  await follow("Gamma");
+  await park("gamma-held", -110);
+  await follow("Delta");
+  await park("delta-held", -60);
+  await go("back");
+  await go("forward");
+  await expectPlace("delta-held", -60, "immediate forward", "p", "#delta");
+  await go("back");
+  await expectPlace("gamma-held", -110, "back", "p", "#gamma");
+  await go("back");
+  await expectPlace("beta-held", -30, "back", "p", "#beta");
+  await go("forward");
+  await expectPlace("gamma-held", -110, "forward", "p", "#gamma");
+
+  await page.locator('[data-vellum="edit"]').click();
+  await page.locator(".cm-editor").waitFor({ timeout: 20000 });
+  await page.locator('[data-vellum="ed-close"]').click();
+  await page.locator(".vellum-article").waitFor();
+  await expectPlace("gamma-held", -110, "closing editor");
+
+  for (const toggle of ["hiding", "showing"]) {
+    await page.locator('[data-vellum="toc-toggle"]').click();
+    await expectPlace("gamma-held", -110, toggle + " the contents");
+  }
+  // The first line stays visible while the prose above it reflows.
+  await park("gamma-held", -5);
+  const height = () => pane.evaluate(el => el.scrollHeight);
+  const wide = await height();
+  await page.setViewportSize({ width: 520, height: 900 });
+  await expectPlace("gamma-held", -5, "narrowing to 520px");
+  check(await height() > wide, name + ": narrow window did not reflow the document");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expectPlace("gamma-held", -5, "widening");
+  await park("gamma-held", -20);
+  const before = await height();
+  await page.evaluate(async () => {
+    const image = document.createElement("img");
+    document.querySelector(".vellum-article").prepend(image);
+    image.src = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="480"/>');
+    await image.decode();
+  });
+  await expectPlace("gamma-held", -20, "loading an image above");
+  check(await height() > before, name + ": image did not change layout");
+  await park("gamma-held", -40);
+  const closed = await height();
+  const fold = page.locator(".vellum-article details").first();
+  await fold.evaluate(el => { el.open = true; });
+  await expectPlace("gamma-held", -40, "opening a fold above");
+  check(await height() > closed, name + ": fold did not expand");
+  await fold.evaluate(el => { el.open = false; });
+  await expectPlace("gamma-held", -40, "closing a fold above");
+
+  await park("gamma-held", -110);
+  const inserted = "INSERTED BLOCK ABOVE THE READER. ".repeat(40);
+  fs.writeFileSync(file, docOf(inserted));
+  await revised("INSERTED BLOCK ABOVE THE READER.");
+  await expectPlace("gamma-held", -110, "insertion", "p", "#gamma");
+  fs.rmSync(file);
+  fs.writeFileSync(file, docOf("RECREATED MARKER.\n\n" + inserted));
+  await revised("RECREATED MARKER.");
+  await expectPlace("gamma-held", -110, "recreation", "p", "#gamma");
+  await page.reload();
+  await expectPlace("Gamma", 4, "manual reload", "h2", "#gamma");
+
+  await park("gamma-held", -75);
+  const other = path.join(dir, "other-" + name + ".md");
+  fs.writeFileSync(other, "# Elsewhere\n");
+  await page.goto(origin + other);
+  await revised("Elsewhere");
+  check(await page.evaluate(() => !Object.keys(sessionStorage).some(key => key.startsWith("vellum-scroll:"))),
+    name + ": leaving the file left a per-file scroll record behind");
+  await page.goBack();
+  await revised("RECREATED MARKER.");
+  await expectPlace("gamma-held", -75, "back from another file", "p", "#gamma");
+
+  const marker = "Copper kestrels nest below the ridge overlooking the eastern valley.";
+  const bulk = filler.repeat(7);
+  const end = "\n\n## Delta\n\n" + tail.repeat(3);
+  const parent = "# Tree\n\n" + bulk + "\n\n## Gamma\n\n" + bulk + "\n\n";
+  const sub = parent + "### Sub\n\n" + marker;
+  const table = bulk + "\n\n| Note |\n| --- |\n";
+  const row = "| " + marker + " " + filler + " |\n";
+  for (const [kind, original, updated, target, selector] of [
+    ["drop", sub, parent, "Gamma", "h2"],
+    ["rename", sub, parent + "### Changed\n\nReplacement", "Gamma", "h2"],
+    ["rename-parent", sub, sub.replace("## Gamma", "## Changed")],
+    ["move", sub, parent + "### Sub\n\nElsewhere\n\n## Other\n\n" + marker],
+    ["preamble", bulk + "\n\n" + marker, bulk.repeat(2) + "\n\n" + marker],
+    ["bare", bulk + "\n\n" + marker, bulk.repeat(2) + "\n\n" + marker],
+    // Change both neighbours. Anchoring to either one would move this cell.
+    ["cell", table + row, table + "| New row above |\n" + row + "| New row below |", marker, "td"],
+  ]) {
+    const sample = path.join(dir, kind + "-" + name + ".md");
+    const suffix = kind === "bare" ? "\n\n" + tail.repeat(3) : end;
+    fs.writeFileSync(sample, original + suffix);
+    await page.goto(origin + sample);
+    await paint();
+    await park(marker, -3, selector === "td" ? "td" : "p");
+    fs.writeFileSync(sample, updated + suffix + "\n\nUpdated " + kind + ".");
+    await revised("Updated " + kind + ".");
+    await expectPlace(target || marker, selector === "h2" ? 4 : -3, kind, selector || "p");
+  }
+
+  // Seed storage before the viewer reads it. A pagehide save would
+  // overwrite a bad value written immediately before a reload.
+  await page.goto(origin + file);
+  await paint();
+  await park("gamma-held", -75);
+  await page.reload();
+  await expectPlace("gamma-held", -75, "manual reload without a fragment", "p", "");
+  await page.waitForFunction(() => history.state?.place?.key && history.state.place.y === document.getElementById("vellum-scroll").scrollTop);
+  const saved = await page.evaluate(() => history.state.place);
+  const source = await page.locator(".vellum-chrome").getAttribute("data-source");
+  let number = 0;
+  for (const bad of [saved, null, false, 1, "text", [], {}, ...[1, {}, [], true, null].map(quote => ({ ...saved, quote })),
+    { ...saved, offset: "5" }, { ...saved, base: ["toc", [false]] }, { ...saved, focus: { id: 1 } }]) {
+    const sample = path.join(dir, "bad-" + number++ + "-" + name + ".md");
+    fs.writeFileSync(sample, docOf(""));
+    const key = "vellum-scroll:" + path.join(path.dirname(source), path.basename(sample));
+    await page.evaluate(({ key, bad }) => sessionStorage.setItem(key, JSON.stringify(bad)), { key, bad });
+    await page.goto(origin + sample);
+    await paint();
+    if (bad === saved) await expectPlace("gamma-held", -75, "valid storage control");
+    else check(await pane.evaluate(el => el.scrollTop === 0), name + ": restored invalid place " + JSON.stringify(bad));
+  }
+
+  // Force one watch notification before the first paint of the updated
+  // document. Real bursts below exercise the same race without intervention.
+  const race = path.join(dir, "unpainted-" + name + ".md");
+  fs.writeFileSync(race, docOf(""));
+  await page.goto(origin + race);
+  await paint();
+  await follow("Gamma");
+  await park("gamma-held", -80);
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("delay-first-paint")) {
+      sessionStorage.removeItem("delay-first-paint");
+      window.requestAnimationFrame = () => 0;
+    }
+  });
+  await page.evaluate(() => sessionStorage.setItem("delay-first-paint", "yes"));
+  fs.writeFileSync(race, docOf("Unpainted version."));
+  await revised("Unpainted version.");
+  fs.writeFileSync(race, docOf("Final revision after queued rewrite."));
+  await revised("Final revision after queued rewrite.");
+  await expectPlace("gamma-held", -80, "rewrite before first paint", "p", "#gamma");
+
+  // The intervals drive writes, never decide whether a reload has completed.
+  // Each burst starts on a fresh hashed passage, independent of the last one.
+  for (const gap of [5, 25, 75, 120, 200]) {
+    const burst = path.join(dir, "burst-" + gap + "-" + name + ".md");
+    fs.writeFileSync(burst, docOf(""));
+    await page.goto(origin + burst);
+    await paint();
+    await follow("Gamma");
+    await park("gamma-held", -80);
+    for (let i = 0; i < 50; i++) {
+      if (i) await new Promise(resolve => setTimeout(resolve, gap));
+      fs.writeFileSync(burst, docOf("Revision " + gap + "-" + i + ".\n\n" + filler));
+    }
+    await revised("Revision " + gap + "-49.");
+    await expectPlace("gamma-held", -80, gap + "ms burst", "p", "#gamma");
+  }
+}
+
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vellum-chrome-journey-"));
   const doc = path.join(dir, "journey.md");
@@ -397,22 +639,44 @@ async function foldIdentity(page, name, dir, origin) {
   const origin = "http://127.0.0.1:" + port;
   const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + port], { stdio: "inherit", env: isolatedEnv({ HOME: path.join(dir, "home") }) });
   try {
-    const browsers = [["chromium", { channel: "chrome" }], ["firefox", {}]]
+    // All three engines share this listener. Wait for a real HTTP response
+    // before racing the first navigation against server startup.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await fetch(origin);
+        await response.body.cancel();
+        break;
+      } catch (e) {
+        if (attempt >= 50 || server.exitCode !== null) throw e;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    }
+    const readers = [["chromium", { channel: "chrome" }], ["firefox", {}], ["webkit", {}]]
       .filter(([n]) => !process.env.VELLUM_JOURNEY_BROWSER || process.env.VELLUM_JOURNEY_BROWSER === n);
-    for (const [name, opts] of browsers) {
+    if (process.env.VELLUM_JOURNEY_ONLY !== "identity") {
+      if (!readers.length) throw Error("Unknown journey browser");
+      const results = await Promise.allSettled(readers.map(async ([name, opts]) => {
+        const browser = await pw[name].launch({ headless: true, ...opts });
+        try {
+          const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+          page.on("pageerror", e => failures.push(name + ": page error " + e.message));
+          await readerPlace(page, name, dir, origin);
+          console.log(name + ": reader journey finished");
+        } finally {
+          await browser.close();
+        }
+      }));
+      for (const result of results) {
+        if (result.status === "rejected") failures.push(result.reason.stack);
+      }
+    }
+    for (const [name, opts] of readers) {
+      if (name === "webkit" || process.env.VELLUM_JOURNEY_ONLY === "place") continue;
       const browser = await pw[name].launch({ headless: true, ...opts });
       try {
         const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
         page.on("pageerror", (e) => failures.push(`${name}: page error ${e.message}`));
-        for (let attempt = 0; ; attempt++) {
-          try {
-            await page.goto(origin + doc);
-            break;
-          } catch (e) {
-            if (attempt >= 50) throw e;
-            await new Promise((r) => setTimeout(r, 100));
-          }
-        }
+        await page.goto(origin + doc);
         if (process.env.VELLUM_JOURNEY_ONLY === "identity") {
           await foldIdentity(page, name, dir, origin);
           continue;
@@ -729,8 +993,7 @@ async function foldIdentity(page, name, dir, origin) {
         // Reload shows the latest file and clears the message.
         await reload.click();
         await page
-          .waitForFunction(() => document.querySelector(".vellum-article") && document.querySelector(".vellum-article").innerText.includes("Third text."), null, { timeout: 5000 })
-          .catch(() => {});
+          .waitForFunction(() => document.querySelector(".vellum-article") && document.querySelector(".vellum-article").innerText.includes("Third text."), null, { timeout: 5000 });
         check((await shownText()).includes("Third text."), `${name}: Reload did not show the new version`);
         check(!(await page.locator("#vellum-gone").isVisible()), `${name}: the message survives Reload`);
       } finally {
@@ -745,7 +1008,7 @@ async function foldIdentity(page, name, dir, origin) {
     failures.forEach((f) => console.error("FAIL: " + f));
     process.exitCode = 1;
   } else {
-    console.log("PASS: chrome and firefox: bar, contents panel, section and editor fold memory, themes, dark diagrams, homepage, narrow window");
+    console.log("PASS: " + (process.env.VELLUM_JOURNEY_ONLY || "viewer chrome and reader place"));
   }
 })().catch((e) => {
   console.error(e);

@@ -426,22 +426,258 @@
     });
   }
 
-  function captureScroll() {
-    if (!scrollPane) return null;
-    const paneTop = scrollPane.getBoundingClientRect().top;
-    const headings = articleHeadings();
-    let id = "";
-    let offset = 0;
-    for (let i = 0; i < headings.length; i++) {
-      const top = headings[i].getBoundingClientRect().top;
-      if (top <= paneTop + 1) {
-        id = headings[i].id || "";
-        offset = paneTop - top;
-      } else {
-        break;
+  // The viewer moves the reader only when the reader asked: a link, the
+  // contents, back, forward, the top control, or the browser's own reload.
+  // A file changing underneath them is not asking. One place records where
+  // they are and every scroll goes through it.
+  //
+  // A place is the section key from assignSectionKeys, a quote of the text
+  // at the top of the pane, and that quote's pixel offset. History entries
+  // keep it in history.state. A reload hands the current one through the
+  // per-file session key. Only an automatic reload carries autoHash.
+  const headingMeta = new Map();
+  let anchor = null;
+  let viewerY = null;
+  let reloading = false;
+  let pendingPlace = null;
+  let fragmentTarget = null;
+  let historyTimer = 0;
+
+  const blockSelector = "p, li, pre, h1, h2, h3, h4, h5, h6, blockquote, figcaption, dt, dd, summary, td, th";
+
+  function blockOf(el) {
+    if (!el || !article) return null;
+    const block = el.closest(blockSelector);
+    if (block && article.contains(block)) return block;
+    return article.contains(el) ? el : null;
+  }
+
+  function passageAtTop() {
+    if (!scrollPane || !article) return null;
+    const pane = scrollPane.getBoundingClientRect();
+    const x = Math.min(pane.right - 16, Math.max(pane.left + 24, pane.left + pane.width * 0.35));
+    let y = pane.top + 16;
+    // A pinned table head covers the first row. Sample the text below it.
+    const head = document.elementFromPoint?.(x, y)?.closest("thead");
+    if (head && article.contains(head)) y = head.getBoundingClientRect().bottom + 1;
+    let node = null;
+    let start = 0;
+    try {
+      if (document.caretPositionFromPoint) {
+        const p = document.caretPositionFromPoint(x, y);
+        if (p && p.offsetNode) {
+          node = p.offsetNode;
+          start = p.offset || 0;
+        }
+      } else if (document.caretRangeFromPoint) {
+        const r = document.caretRangeFromPoint(x, y);
+        if (r && r.startContainer) {
+          node = r.startContainer;
+          start = r.startOffset || 0;
+        }
+      }
+    } catch (e) {}
+    if (node && node.nodeType === 3 && node.parentElement && article.contains(node.parentElement)) {
+      const raw = node.nodeValue || "";
+      const el = blockOf(node.parentElement);
+      if (el && raw.trim() && !el.closest(".vellum-contents")) {
+        const passage = { el: el, node: node, start: Math.min(start, raw.length - 1) };
+        const top = passageTop(passage);
+        if (top < pane.bottom && top >= pane.top - pane.height) return passage;
       }
     }
-    return { id: id, offset: offset, y: scrollPane.scrollTop };
+    const blocks = article.querySelectorAll(blockSelector);
+    for (let i = 0; i < blocks.length; i++) {
+      const el = blocks[i];
+      if (el.closest(".vellum-contents")) continue;
+      const r = el.getBoundingClientRect();
+      if (r.bottom > pane.top + 2 && r.top < pane.bottom && !el.closest("thead")) {
+        return { el: el, node: null, start: 0 };
+      }
+    }
+    return null;
+  }
+
+  // charIndex is where `node` at `start` sits in el's text, so a quote that
+  // occurs twice is restored at the occurrence the reader was on.
+  function charIndex(el, node, start) {
+    if (!el || !node) return 0;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let index = 0;
+    let current;
+    while ((current = walker.nextNode())) {
+      if (current === node) return index + Math.max(0, start || 0);
+      index += current.nodeValue ? current.nodeValue.length : 0;
+    }
+    return 0;
+  }
+
+  function pointAt(el, charAt) {
+    if (!el || typeof charAt !== "number" || charAt < 0) return null;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let left = charAt;
+    let current;
+    while ((current = walker.nextNode())) {
+      const n = current.nodeValue ? current.nodeValue.length : 0;
+      if (left < n) return { node: current, start: left };
+      left -= n;
+    }
+    return null;
+  }
+
+  function headingFor(el) {
+    let found = null;
+    for (const h of headingMeta.keys()) {
+      if (h === el || h.contains(el)) return h;
+      if (h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) found = h;
+      else break;
+    }
+    return found;
+  }
+
+  // Section keys include both the outline and any enclosing disclosures.
+  // Compare labels, not the nested arrays used to encode those keys.
+  function resolveHeading(pos) {
+    if (!pos.key) return null;
+    const labels = pos.base.slice(1).flat();
+    let best = null;
+    let depth = 0;
+    const headings = Array.from(headingMeta.keys());
+    for (const [heading, meta] of headingMeta) {
+      if (meta.key === pos.key) return heading;
+      const path = meta.base.slice(1).flat();
+      let shared = 0;
+      while (shared < path.length && path[shared] === labels[shared]) shared++;
+      if (shared > depth || (shared && shared === depth && shared === path.length)) {
+        best = heading;
+        depth = shared;
+      }
+    }
+    if (best) return best;
+    const neighbor = key => headings.find(h => headingMeta.get(h).key === key);
+    return neighbor(pos.next) || neighbor(pos.prev) || headings[Math.min(pos.index, headings.length - 1)];
+  }
+
+  // Scan blocks once in document order. The section disambiguates repeated
+  // text. Outside it, only an unambiguous move can outrank a surviving parent.
+  function locatePassage(pos) {
+    if (!article || !pos.quote) return null;
+    let section = "";
+    let local = null;
+    let unique = null;
+    let matches = 0;
+    for (const el of article.querySelectorAll(blockSelector)) {
+      if (el.closest(".vellum-contents")) continue;
+      const meta = headingMeta.get(el);
+      if (meta) section = meta.key;
+      const text = el.textContent || "";
+      let at = text.indexOf(pos.quote);
+      if (at < 0 || !el.getClientRects().length) continue;
+      const same = section === pos.key;
+      const original = same && text.startsWith(pos.quote, pos.charAt - pos.before);
+      if (original) at = pos.charAt - pos.before;
+      const point = pointAt(el, at + pos.before);
+      if (!point || blockOf(point.node.parentElement) !== el) continue;
+      const found = { el: el, node: pos.block ? null : point.node, start: point.start };
+      if (original) return found;
+      if (same && !local) local = found;
+      unique = found;
+      matches += text.indexOf(pos.quote, at + 1) < 0 ? 1 : 2;
+    }
+    return local || (matches === 1 ? unique : null);
+  }
+
+  function passageTop(found) {
+    if (found.node && found.node.nodeValue) {
+      try {
+        const range = document.createRange();
+        const start = Math.max(0, Math.min(found.start || 0, found.node.length));
+        const end = Math.min(found.node.length, start + 1);
+        if (end > start) {
+          range.setStart(found.node, start);
+          range.setEnd(found.node, end);
+          const rect = range.getBoundingClientRect();
+          if (rect && rect.height) return rect.top;
+        }
+      } catch (e) {}
+    }
+    return found.el.getBoundingClientRect().top;
+  }
+
+  function captureScroll() {
+    if (!scrollPane) return null;
+    const passage = passageAtTop();
+    const heading = passage && passage.el ? headingFor(passage.el) : null;
+    const meta = heading ? headingMeta.get(heading) : null;
+    const headings = Array.from(headingMeta.keys());
+    const index = meta ? meta.index : -1;
+    const prev = index > 0 ? headingMeta.get(headings[index - 1]) : null;
+    const next = index >= 0 && index + 1 < headings.length ? headingMeta.get(headings[index + 1]) : null;
+    const charAt = passage ? charIndex(passage.el, passage.node, passage.start) : 0;
+    // Include the preceding words so a caret near the end of a line or
+    // a short inline span still identifies the passage.
+    const before = Math.min(32, charAt);
+    const quote = passage ? passage.el.textContent.slice(charAt - before, charAt + 80) : "";
+    return {
+      offset: passage ? scrollPane.getBoundingClientRect().top - passageTop(passage) : 0,
+      y: scrollPane.scrollTop,
+      quote: quote,
+      charAt: charAt,
+      before: before,
+      block: !passage || !passage.node,
+      key: meta ? meta.key : "",
+      base: meta ? meta.base : null,
+      index: index,
+      prev: prev ? prev.key : "",
+      next: next ? next.key : "",
+    };
+  }
+
+  function pinAnchor() {
+    anchor = passageAtTop();
+    if (anchor) anchor.offset = scrollPane.getBoundingClientRect().top - passageTop(anchor);
+  }
+
+  function moveReader(apply) {
+    if (!scrollPane) return;
+    apply();
+    viewerY = scrollPane.scrollTop;
+    pinAnchor();
+  }
+
+  // Keep the same character under the reader even when its paragraph
+  // wraps. Scroll events arrive asynchronously, so record the actual
+  // (possibly clamped) target of our own move, never a time window.
+  function holdAnchor() {
+    if (!anchor || !anchor.el.isConnected || !scrollPane ||
+        editorIsOpen() || scrollPane.clientHeight < 1) return;
+    const delta = passageTop(anchor) - scrollPane.getBoundingClientRect().top + anchor.offset;
+    if (Math.abs(delta) < 1) return;
+    scrollPane.scrollTop += delta;
+    viewerY = scrollPane.scrollTop;
+  }
+
+  function cancelHistory() {
+    if (historyTimer) window.clearTimeout(historyTimer);
+    historyTimer = 0;
+  }
+
+  function writeHistoryPlace() {
+    if (pendingPlace || reloading) return;
+    const pos = captureScroll();
+    if (!pos) return;
+    try {
+      history.replaceState({ place: pos }, "");
+    } catch (e) {}
+  }
+
+  function rememberHistory() {
+    if (!historyTimer) writeHistoryPlace();
+    cancelHistory();
+    historyTimer = window.setTimeout(function () {
+      historyTimer = 0;
+      writeHistoryPlace();
+    }, 120);
   }
 
   function captureFocus() {
@@ -455,15 +691,24 @@
     return null;
   }
 
-  function persistScroll() {
+  function persistScroll(autoHash) {
+    const pos = captureScroll();
+    if (!pos) return;
+    const focus = captureFocus();
+    if (focus) pos.focus = focus;
+    if (autoHash !== undefined) pos.autoHash = autoHash;
+    storePlace(pos);
+  }
+
+  function storePlace(pos) {
     try {
-      const pos = captureScroll() || {};
-      const focus = captureFocus();
-      if (focus) pos.focus = focus;
-      if (pos.focus || pos.id || typeof pos.y === "number") {
-        sessionStore.setItem(SCROLL_KEY, JSON.stringify(pos));
-      }
-    } catch (e) {}
+      sessionStore.setItem(SCROLL_KEY, JSON.stringify(pos));
+    } catch (e) {
+      // A full session store can still hand off through this history entry.
+      try {
+        history.replaceState({ place: pos }, "");
+      } catch (ignored) {}
+    }
   }
 
   function restoreFocus(focus) {
@@ -476,64 +721,187 @@
     } else if (focus.id) {
       el = document.getElementById(focus.id);
     }
-    if (el && article.contains(el) && typeof el.focus === "function") el.focus();
+    if (el && article.contains(el) && typeof el.focus === "function") el.focus({ preventScroll: true });
+  }
+
+  function hashId(hash) {
+    if (!hash || hash.length < 2) return "";
+    try {
+      return decodeURIComponent(hash.slice(1));
+    } catch (e) {
+      return hash.slice(1);
+    }
+  }
+
+  // The reader asked to go to this hash: a link, back or forward onto an
+  // entry we did not record, or the browser's own reload.
+  function scrollToHash() {
+    const id = hashId(location.hash);
+    const el = fragmentTarget?.id === id ? fragmentTarget.el : document.getElementById(id);
+    if (!scrollPane || !el) return;
+    moveReader(function () {
+      const paneTop = scrollPane.getBoundingClientRect().top;
+      const top = el.getBoundingClientRect().top;
+      const max = Math.max(0, scrollPane.scrollHeight - scrollPane.clientHeight);
+      const next = scrollPane.scrollTop + (top - paneTop) - 4;
+      scrollPane.scrollTop = Math.max(0, Math.min(max, next));
+    });
+  }
+
+  // A hint from an old build or malformed storage must not partially apply.
+  function validPlace(pos) {
+    if (!pos || typeof pos !== "object" || Array.isArray(pos)) return false;
+    const line = n => Number.isFinite(n) && n >= 0;
+    if (pos.sourceLine !== undefined) {
+      return line(pos.sourceLine) && line(pos.sourceLines) && Object.keys(pos).length === 2;
+    }
+    if (typeof pos.block !== "boolean" || !Number.isFinite(pos.offset) || !line(pos.y) ||
+        !Number.isInteger(pos.index) || pos.index < -1 ||
+        !Number.isInteger(pos.charAt) || pos.charAt < 0 ||
+        !Number.isInteger(pos.before) || pos.before < 0 || pos.before > pos.charAt ||
+        ![pos.key, pos.prev, pos.next, pos.quote].every(x => typeof x === "string") ||
+        pos.before > pos.quote.length) return false;
+    if (pos.key) {
+      if (pos.index < 0 || !Array.isArray(pos.base) || pos.base.length < 2 ||
+          pos.base.length % 2 || pos.base[0] !== "toc" ||
+          !pos.base.slice(1).every((part, i) => i % 2 ? typeof part === "string" :
+            Array.isArray(part) && part.every(label => typeof label === "string"))) return false;
+    } else if (pos.base !== null || pos.index !== -1) return false;
+    if (pos.focus !== undefined && (!pos.focus || Object.keys(pos.focus).length !== 1 ||
+        !(typeof pos.focus.id === "string" || typeof pos.focus.taskIndex === "string"))) return false;
+    return pos.autoHash === undefined || (typeof pos.autoHash === "string" &&
+      (!pos.autoHash || pos.autoHash.startsWith("#")));
+  }
+
+  function applyPlace(pos) {
+    if (!validPlace(pos) || !scrollPane) return;
+    if (typeof pos.sourceLine === "number") {
+      scrollViewToSourceLine(pos.sourceLine, pos.sourceLines || 0);
+      restoreFocus(pos.focus);
+      return;
+    }
+    const found = locatePassage(pos);
+    const heading = found ? null : resolveHeading(pos);
+    moveReader(function () {
+      const max = Math.max(0, scrollPane.scrollHeight - scrollPane.clientHeight);
+      if (found) {
+        const paneTop = scrollPane.getBoundingClientRect().top;
+        const delta = passageTop(found) - paneTop;
+        const next = scrollPane.scrollTop + delta + (pos.offset || 0);
+        scrollPane.scrollTop = Math.max(0, Math.min(max, next));
+        return;
+      }
+      if (heading) {
+        const paneTop = scrollPane.getBoundingClientRect().top;
+        const top = heading.getBoundingClientRect().top;
+        const next = scrollPane.scrollTop + (top - paneTop) - 4;
+        scrollPane.scrollTop = Math.max(0, Math.min(max, next));
+        return;
+      }
+      scrollPane.scrollTop = Math.max(0, Math.min(max, pos.y));
+    });
+    restoreFocus(pos.focus);
   }
 
   function restoreScroll() {
     if (!scrollPane) return;
-    let raw;
+    let saved = null;
     try {
-      raw = sessionStore.getItem(SCROLL_KEY);
-    } catch (e) {
+      const value = JSON.parse(sessionStore.getItem(SCROLL_KEY));
+      if (validPlace(value)) saved = value;
+    } catch (e) {} // Storage unavailable or left by an older viewer.
+    const navigation = performance.getEntriesByType?.("navigation")[0];
+    const back = navigation && navigation.type === "back_forward";
+    const remembered = history.state && history.state.place;
+    if (validPlace(remembered) && (back || (!saved && navigation?.type === "reload" &&
+        (!location.hash || remembered.autoHash !== undefined)))) {
+      saved = remembered;
+    }
+    if (!saved && !location.hash) {
+      writeHistoryPlace();
       return;
     }
-    if (!raw) return;
-    let pos;
-    try {
-      pos = JSON.parse(raw);
-    } catch (e) {
-      return;
-    }
-    try {
-      sessionStore.removeItem(SCROLL_KEY);
-    } catch (e) {}
-    function apply() {
-      if (typeof pos.sourceLine === "number") {
-        scrollViewToSourceLine(pos.sourceLine, pos.sourceLines || 0);
-        restoreFocus(pos.focus);
-        return;
-      }
-      const max = Math.max(0, scrollPane.scrollHeight - scrollPane.clientHeight);
-      if (pos.id && article) {
-        const el = document.getElementById(pos.id);
-        if (el && article.contains(el)) {
-          const paneTop = scrollPane.getBoundingClientRect().top;
-          const headingTop = el.getBoundingClientRect().top;
-          const delta = headingTop - paneTop;
-          const next = scrollPane.scrollTop + delta + (pos.offset || 0);
-          scrollPane.scrollTop = Math.max(0, Math.min(max, next));
-          restoreFocus(pos.focus);
-          return;
-        }
-      }
-      if (typeof pos.y === "number") {
-        scrollPane.scrollTop = Math.max(0, Math.min(max, pos.y));
-      }
-      restoreFocus(pos.focus);
+    // The watch may reload before the first frame. Until it is applied,
+    // the complete record belongs to the next document too.
+    const auto = saved && saved.autoHash !== undefined;
+    const hash = auto ? saved.autoHash : location.hash;
+    const usePlace = saved && (back || auto || saved.sourceLine !== undefined || !hash);
+    pendingPlace = { place: usePlace ? saved : null, hash: hash };
+    // Firefox remembers the original request's fragment even if we
+    // replace the URL. Keep its target out of native fragment resolution
+    // until pageshow. The viewer uses the element directly in the meantime.
+    const target = location.hash && document.getElementById(hashId(location.hash));
+    const id = target && target.id;
+    if (target) {
+      fragmentTarget = { id: id, el: target };
+      target.removeAttribute("id");
+      window.addEventListener("pageshow", function () {
+        requestAnimationFrame(function () {
+          target.id = id;
+          fragmentTarget = null;
+        });
+      }, { once: true });
     }
     requestAnimationFrame(function () {
-      requestAnimationFrame(apply);
+      if (reloading || !pendingPlace) return;
+      if (pendingPlace.place) applyPlace(pendingPlace.place);
+      else if (pendingPlace.hash) scrollToHash();
+      pendingPlace = null;
+      try {
+        sessionStore.removeItem(SCROLL_KEY);
+      } catch (e) {}
+      writeHistoryPlace();
     });
   }
 
   function reloadView() {
+    if (reloading) return;
     if (taskError && status && !status.hidden && status.textContent === taskError) {
       try {
         sessionStore.setItem(TASK_ERROR_KEY, taskError);
       } catch (e) {}
     }
-    persistScroll();
+    reloading = true;
+    cancelHistory();
+    if (!pendingPlace) persistScroll(location.hash);
+    else if (pendingPlace.place && pendingPlace.place.autoHash === undefined &&
+             pendingPlace.place.sourceLine === undefined) {
+      // A history traversal can itself be interrupted by the watch.
+      storePlace({ ...pendingPlace.place, autoHash: pendingPlace.hash });
+    }
     location.reload();
+  }
+
+  function sameDocumentHash(a) {
+    if (!a || a.target === "_blank" || a.hasAttribute("download")) return false;
+    let url;
+    try {
+      url = new URL(a.href, location.href);
+    } catch (e) {
+      return false;
+    }
+    if (url.origin !== location.origin) return false;
+    if (url.pathname !== location.pathname || url.search !== location.search) return false;
+    return url.hash.length > 1;
+  }
+
+  function followHashLink(ev) {
+    if (ev.defaultPrevented || ev.button !== 0) return;
+    if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    const t = ev.target;
+    if (!(t instanceof Element)) return;
+    const a = t.closest("a");
+    if (!a || !sameDocumentHash(a)) return;
+    if (editorRoot && editorRoot.contains(a)) return;
+    ev.preventDefault();
+    cancelHistory();
+    writeHistoryPlace();
+    const url = new URL(a.href, location.href);
+    try {
+      history.pushState({ place: null }, "", url.pathname + url.search + url.hash);
+    } catch (e) {}
+    scrollToHash();
+    writeHistoryPlace();
   }
 
   function taskConsent() {
@@ -672,9 +1040,6 @@
       pendingToggles.set(input, pending);
     }
     pending.count++;
-    // Record focus before the write. Watch will reload on the new stamp;
-    // restoreScroll puts the same checkbox back under the keyboard.
-    persistScroll();
     toggleInFlight++;
     toggleChain = toggleChain
       .then(function () {
@@ -843,7 +1208,9 @@
         return;
       }
       if (action === "top") {
-        if (scrollPane) scrollPane.scrollTop = 0;
+        moveReader(function () {
+          if (scrollPane) scrollPane.scrollTop = 0;
+        });
         focusScrollPane();
         return;
       }
@@ -1053,10 +1420,14 @@
     }
     const saved = readSections();
     let adopted = null;
+    headingMeta.clear();
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       const key = keyed[i].key;
       paths.set(item.el, key);
+      if (item.el.tagName !== "DETAILS") {
+        headingMeta.set(item.el, { key: key, base: item.base, index: headingMeta.size });
+      }
       if (item.el.tagName !== "DETAILS") continue;
       let value = typeof saved[key] === "boolean" ? saved[key] : undefined;
       // A disclosure 6e2cd15 stored by its id, or by its full text when
@@ -1717,11 +2088,13 @@
   // the reader sees.
   function scrollViewToSourceLine(line, totalLines) {
     if (!scrollPane) return;
-    if (!(line > 1)) {
-      scrollPane.scrollTop = 0;
-      return;
-    }
-    scrollPane.scrollTop = mapAnchors(sourceAnchors(totalLines), line, "line", "y");
+    moveReader(function () {
+      if (!(line > 1)) {
+        scrollPane.scrollTop = 0;
+        return;
+      }
+      scrollPane.scrollTop = mapAnchors(sourceAnchors(totalLines), line, "line", "y");
+    });
   }
 
   // Carrying a page selection into the editor. The page shows rendered
@@ -2097,11 +2470,15 @@
           sessionStore.setItem(SCROLL_KEY, JSON.stringify({ sourceLine: at.line, sourceLines: at.lines }));
         } catch (e) {}
       }
+      reloading = true;
       location.reload();
       return;
     }
-    if (unmoved && scrollPane) scrollPane.scrollTop = opened.pageTop;
-    else if (at) scrollViewToSourceLine(at.line, at.lines);
+    if (unmoved && scrollPane) {
+      moveReader(function () {
+        scrollPane.scrollTop = opened.pageTop;
+      });
+    } else if (at) scrollViewToSourceLine(at.line, at.lines);
     focusScrollPane();
   }
 
@@ -2132,6 +2509,9 @@
   }
 
   window.addEventListener("beforeunload", function (ev) {
+    // Keep ordinary navigation on this history entry. A per-file handoff
+    // here would accumulate a record for every document ever visited.
+    if (historyTimer) writeHistoryPlace();
     if (ed && ed.isDirty()) {
       ev.preventDefault();
       ev.returnValue = "";
@@ -2149,6 +2529,34 @@
     ev.preventDefault();
     openEditor();
   });
+
+  if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+  document.addEventListener("click", followHashLink);
+  window.addEventListener("popstate", function (ev) {
+    if (pendingPlace) return;
+    const place = ev.state && ev.state.place;
+    cancelHistory();
+    if (validPlace(place)) applyPlace(place);
+    else if (location.hash) scrollToHash();
+  });
+  if (scrollPane) {
+    scrollPane.addEventListener("scroll", function () {
+      if (scrollPane.scrollTop === viewerY) return;
+      viewerY = null;
+      pinAnchor();
+      rememberHistory();
+    }, { passive: true });
+    scrollPane.addEventListener("scrollend", function () {
+      if (!historyTimer) return;
+      cancelHistory();
+      writeHistoryPlace();
+    });
+    window.addEventListener("resize", holdAnchor);
+    if (article && typeof ResizeObserver === "function") {
+      new ResizeObserver(holdAnchor).observe(article);
+    }
+    if (article) article.addEventListener("load", holdAnchor, true);
+  }
 
   buildTOC();
   fillTOC();

@@ -60,8 +60,9 @@ test-raster-fit:
 	go build -o "$(JOURNEY_BUILD_DIR)/rasterpng" ./internal/rasterfit/cmd/rasterpng
 	$(NO_T3) VELLUM_BINARY="$(JOURNEY_BUILD_DIR)/vellum-raster-fit-journey" RASTERPNG="$(JOURNEY_BUILD_DIR)/rasterpng" $(ROOTS_CHECK) node scripts/raster-fit-journey.cjs
 
-# Requires `npm ci` in editor/, Chrome, Playwright's Firefox, and mmdc. The
-# viewer's chrome in a real browser: the bar's name and title, the contents
+# Requires Chrome, mmdc and, in editor/, `npm ci` and
+# `npx playwright install firefox webkit`. WebKit runs the reader journey.
+# The viewer's chrome in a real browser: the bar's name and title, the contents
 # panel's section tracking and narrow-window drawer, themes, dark diagrams,
 # the homepage link.
 test-chrome:
