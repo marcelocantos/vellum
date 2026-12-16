@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -93,6 +92,11 @@ func TestInstallViewer_BundleShape(t *testing.T) {
 // TestOpenA_DeliversDocument verifies the real bug class: open -a must
 // result in the applet invoking vellum --open with the file path.
 // Requires clang (install-viewer) and a stub vellum that logs argv.
+// The bundle is linker-signed and ad-hoc. Launch Services registers that
+// as launch-disabled, and open asks the user to trust it. openTrustedApp
+// asks Gatekeeper first and does not call open when the answer is no, so
+// an unattended run fails here instead of leaving a dialog up. When the
+// bundle is trusted, the open and the stub check still run.
 func TestOpenA_DeliversDocument(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "vellum-calls.log")
@@ -116,11 +120,9 @@ func TestOpenA_DeliversDocument(t *testing.T) {
 		t.Fatalf("InstallViewer: %v", err)
 	}
 
-	cmd := exec.Command("open", "-W", "-a", appPath, md)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("open -a: %v\n%s", err, out)
-	}
+	// openTrustedApp refuses, and does not call open, when Gatekeeper
+	// would put up a trust dialog for this bundle.
+	openTrustedApp(t, appPath, md)
 
 	// open -W waits for app exit; give the stub log a moment on slow hosts.
 	deadline := time.Now().Add(5 * time.Second)
