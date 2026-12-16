@@ -853,6 +853,20 @@
     }
     requestAnimationFrame(function () {
       if (reloading || !pendingPlace) return;
+      // A writer may truncate the file before writing its replacement.
+      // An empty page cannot take the reader's place. Keep it pending on
+      // this history entry so the watch can hand it on without saving y=0.
+      if (pendingPlace.place && pendingPlace.place.sourceLine === undefined &&
+          article && !article.firstElementChild && !article.textContent.trim()) {
+        const place = { ...pendingPlace.place };
+        delete place.autoHash;
+        try {
+          history.replaceState({ place }, "");
+          pendingPlace.place = place;
+          sessionStore.removeItem(SCROLL_KEY);
+        } catch (e) {}
+        return;
+      }
       if (pendingPlace.place) applyPlace(pendingPlace.place);
       else if (pendingPlace.hash) scrollToHash();
       pendingPlace = null;
@@ -875,7 +889,7 @@
     if (!pendingPlace) persistScroll(location.hash);
     else if (pendingPlace.place && pendingPlace.place.autoHash === undefined &&
              pendingPlace.place.sourceLine === undefined) {
-      // A history traversal can itself be interrupted by the watch.
+      // The watch can interrupt a history traversal or an empty revision.
       storePlace({ ...pendingPlace.place, autoHash: pendingPlace.hash });
     }
     location.reload();

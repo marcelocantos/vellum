@@ -454,6 +454,21 @@ async function readerPlace(page, name, dir, origin) {
     await page.waitForFunction(text => document.querySelector(".vellum-article")?.textContent.includes(text),
       token, { polling: 25, timeout: 10000 });
   };
+  // A non-atomic save can be rendered between truncate and write. Force
+  // that intermediate page to paint before completing the same save.
+  const truncated = path.join(dir, "truncated-" + name + ".md");
+  fs.writeFileSync(truncated, docOf(""));
+  await page.goto(origin + truncated);
+  await paint();
+  await follow("Gamma");
+  await park("gamma-held", -80);
+  fs.truncateSync(truncated);
+  await page.waitForFunction(() => document.querySelector(".vellum-article")?.textContent.trim() === "");
+  await paint();
+  fs.writeFileSync(truncated, docOf("Content after truncation.\n\n" + filler));
+  await revised("Content after truncation.");
+  await expectPlace("gamma-held", -80, "truncate then write", "p", "#gamma");
+
   // Every revision must reach the screen. Alternating a paragraph above
   // the reader exposes fractional errors that compound on each round trip.
   const alternating = path.join(dir, "alternating-" + name + ".md");
