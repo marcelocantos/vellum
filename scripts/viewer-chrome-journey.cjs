@@ -469,6 +469,87 @@ async function readerPlace(page, name, dir, origin) {
   await revised("Content after truncation.");
   await expectPlace("gamma-held", -80, "truncate then write", "p", "#gamma");
 
+  // A writer that saves in pieces shows the page shortened documents. The
+  // reader's place waits for the rest of the file.
+  const whole = docOf("");
+  const gammaHeld = held("gamma");
+  const prefix = (cut, n) => whole.slice(0, cut) + "\n\nPiece " + n + ".";
+  const partial = path.join(dir, "partial-" + name + ".md");
+  // Leave the old page before rewriting, or its own reload races the visit.
+  const visit = async text => {
+    await page.goto("about:blank");
+    fs.writeFileSync(partial, text);
+    await page.goto(origin + partial);
+    await paint();
+    await follow("Gamma");
+  };
+  const openPartial = async () => {
+    await visit(whole);
+    await park("gamma-held", -80);
+  };
+  const save = async (text, token) => {
+    fs.writeFileSync(partial, text);
+    await revised(token);
+    await paint();
+  };
+  const finish = token => save(whole + "\n\n" + token, token);
+  await openPartial();
+  // Without the passage, with half of it, and with nothing after it.
+  await save(prefix(whole.indexOf("## Gamma"), 1), "Piece 1.");
+  await save(prefix(whole.indexOf("gamma-held-passage line 2 "), 2), "Piece 2.");
+  await save(prefix(whole.indexOf(gammaHeld) + gammaHeld.length, 3), "Piece 3.");
+  await finish("Whole again.");
+  await expectPlace("gamma-held", -80, "partial saves", "p", "#gamma");
+
+  // An earlier copy of the passage is not the reader's passage.
+  const echoed = whole.replace("## Beta", gammaHeld + "\n\n## Beta");
+  await visit(echoed);
+  const last = page.locator(".vellum-article p", { hasText: "gamma-held" }).last();
+  const lastOffset = () => last.evaluate(el => el.getBoundingClientRect().top -
+    document.getElementById("vellum-scroll").getBoundingClientRect().top);
+  await pane.evaluate((el, delta) => { el.scrollTop += delta; }, await lastOffset() + 80);
+  await paint();
+  await save(echoed.slice(0, echoed.indexOf("## Gamma")) + "\n\nPiece 4.", "Piece 4.");
+  await save(echoed + "\n\nEcho whole.", "Echo whole.");
+  check(Math.abs(await lastOffset() + 80) <= 3, name + ": a repeated passage took the place, left at " + await lastOffset() + "px");
+
+  // A reader who scrolls the shortened page has chosen a new place.
+  await openPartial();
+  await save(prefix(whole.indexOf("## Gamma"), 5), "Piece 5.");
+  await park("beta-held", -40);
+  await finish("Whole after scrolling.");
+  await expectPlace("beta-held", -40, "scroll during a partial save");
+
+  // The wait ends: a late rest of the file leaves the reader where they are.
+  await openPartial();
+  await save(prefix(whole.indexOf("## Gamma"), 6), "Piece 6.");
+  const left = await pane.evaluate(el => el.scrollTop);
+  await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 31000; });
+  await finish("Whole too late.");
+  const now = await pane.evaluate(el => el.scrollTop);
+  check(Math.abs(now - left) <= 3, name + ": an expired place moved the reader from " + left + " to " + now);
+
+  // A diagram that is still loading leaves the page too short for a moment.
+  const tall = last => ["# Late", "", tail, "", held("late"), "", "```mermaid", "graph TD",
+    "  " + Array.from({ length: 14 }, (_, i) => "n" + i).join(" --> ") + " --> " + last, "```", ""].join("\n");
+  const drawn = () => page.locator(".vellum-article .mermaid-svg svg").waitFor({ timeout: 60000 });
+  const late = path.join(dir, "late-" + name + ".md");
+  fs.writeFileSync(late, tall("first"));
+  await page.goto(origin + late);
+  await drawn();
+  await paint();
+  await park("late-held", 20);
+  const slow = async route => {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    await route.continue();
+  };
+  await page.route("**/fragment?**", slow);
+  fs.writeFileSync(late, tall("second") + "\nLate revision.");
+  await revised("Late revision.");
+  await drawn();
+  await expectPlace("late-held", 20, "a diagram that loads late");
+  await page.unroute("**/fragment?**", slow);
+
   // Every revision must reach the screen. Alternating a paragraph above
   // the reader exposes fractional errors that compound on each round trip.
   const alternating = path.join(dir, "alternating-" + name + ".md");

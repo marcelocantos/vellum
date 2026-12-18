@@ -446,6 +446,14 @@
   let pendingPlace = null;
   let fragmentTarget = null;
   let historyTimer = 0;
+  // A writer that saves in place can show the page an empty or shortened
+  // document before the rest arrives, and late content can leave the page
+  // too short for a moment. A saved place that can't be put back stays
+  // here: the page shows the nearest it can, while reloads, history and
+  // late content keep trying the saved one, until the reader moves or the
+  // time runs out.
+  const PLACE_HOLD_MS = 30000;
+  let heldPlace = null;
 
   const blockSelector = "p, li, pre, h1, h2, h3, h4, h5, h6, blockquote, figcaption, dt, dd, summary, td, th";
 
@@ -643,8 +651,21 @@
     if (anchor) anchor.offset = scrollPane.getBoundingClientRect().top - passageTop(anchor) + scrollRemainder;
   }
 
+  function stillHeld() {
+    if (heldPlace && Date.now() >= heldPlace.heldUntil) heldPlace = null;
+    return heldPlace;
+  }
+
+  // The first miss starts the clock; later misses of the same place do
+  // not extend it.
+  function holdPlace(pos) {
+    heldPlace = { ...pos, heldUntil: pos.heldUntil ?? Date.now() + PLACE_HOLD_MS };
+    delete heldPlace.autoHash;
+  }
+
   function moveReader(apply) {
     if (!scrollPane) return;
+    heldPlace = null;
     scrollRemainder = 0;
     apply();
     viewerY = scrollPane.scrollTop;
@@ -655,8 +676,13 @@
   // wraps. Scroll events arrive asynchronously, so record the actual
   // (possibly clamped) target of our own move, never a time window.
   function holdAnchor() {
-    if (!anchor || !anchor.el.isConnected || !scrollPane ||
-        editorIsOpen() || scrollPane.clientHeight < 1) return;
+    if (!scrollPane || editorIsOpen() || scrollPane.clientHeight < 1) return;
+    const held = stillHeld();
+    if (held) {
+      applyPlace(held, true);
+      return;
+    }
+    if (!anchor || !anchor.el.isConnected) return;
     const delta = passageTop(anchor) - scrollPane.getBoundingClientRect().top + anchor.offset;
     if (Math.abs(delta) < 1) return;
     const next = Math.max(0, Math.min(scrollPane.scrollHeight - scrollPane.clientHeight, scrollPane.scrollTop + delta));
@@ -672,7 +698,7 @@
 
   function writeHistoryPlace() {
     if (pendingPlace || reloading) return;
-    const pos = captureScroll();
+    const pos = stillHeld() || captureScroll();
     if (!pos) return;
     try {
       history.replaceState({ place: pos }, "");
@@ -700,7 +726,8 @@
   }
 
   function persistScroll(autoHash) {
-    const pos = captureScroll();
+    const held = stillHeld();
+    const pos = held ? { ...held } : captureScroll();
     if (!pos) return;
     const focus = captureFocus();
     if (focus) pos.focus = focus;
@@ -763,6 +790,7 @@
     if (pos.sourceLine !== undefined) {
       return line(pos.sourceLine) && line(pos.sourceLines) && Object.keys(pos).length === 2;
     }
+    if (pos.heldUntil !== undefined && !Number.isFinite(pos.heldUntil)) return false;
     if (typeof pos.block !== "boolean" || !Number.isFinite(pos.offset) || !line(pos.y) ||
         !Number.isInteger(pos.index) || pos.index < -1 ||
         !Number.isInteger(pos.charAt) || pos.charAt < 0 ||
@@ -781,7 +809,8 @@
       (!pos.autoHash || pos.autoHash.startsWith("#")));
   }
 
-  function applyPlace(pos) {
+  // `again` is a retry of a held place: the reader's focus stays put.
+  function applyPlace(pos, again) {
     if (!validPlace(pos) || !scrollPane) return;
     if (typeof pos.sourceLine === "number") {
       scrollViewToSourceLine(pos.sourceLine, pos.sourceLines || 0);
@@ -790,16 +819,25 @@
     }
     const found = locatePassage(pos);
     const heading = found ? null : resolveHeading(pos);
+    // The same words in another section may only be a repeat, shown
+    // while the reader's own section has not arrived.
+    const section = found && pos.key ? headingFor(found.el) : null;
+    const elsewhere = !!(found && pos.key) && headingMeta.get(section)?.key !== pos.key;
+    let honoured = false;
     moveReader(function () {
       const max = Math.max(0, scrollPane.scrollHeight - scrollPane.clientHeight);
       if (found) {
         const paneTop = scrollPane.getBoundingClientRect().top;
         const delta = passageTop(found) - paneTop;
-        const next = Math.max(0, Math.min(max, scrollPane.scrollTop + delta + pos.offset));
+        const want = scrollPane.scrollTop + delta + pos.offset;
+        const next = Math.max(0, Math.min(max, want));
         scrollPane.scrollTop = next;
         scrollRemainder = next - scrollPane.scrollTop;
+        honoured = !elsewhere && Math.abs(want - next) <= 1;
         return;
       }
+      // Without a quoted passage, the pixel position is all there is.
+      honoured = !pos.quote && pos.y <= max + 1;
       if (heading) {
         const paneTop = scrollPane.getBoundingClientRect().top;
         const top = heading.getBoundingClientRect().top;
@@ -809,7 +847,8 @@
       }
       scrollPane.scrollTop = Math.max(0, Math.min(max, pos.y));
     });
-    restoreFocus(pos.focus);
+    if (!honoured) holdPlace(pos);
+    if (!again) restoreFocus(pos.focus);
   }
 
   function restoreScroll() {
@@ -853,20 +892,6 @@
     }
     requestAnimationFrame(function () {
       if (reloading || !pendingPlace) return;
-      // A writer may truncate the file before writing its replacement.
-      // An empty page cannot take the reader's place. Keep it pending on
-      // this history entry so the watch can hand it on without saving y=0.
-      if (pendingPlace.place && pendingPlace.place.sourceLine === undefined &&
-          article && !article.firstElementChild && !article.textContent.trim()) {
-        const place = { ...pendingPlace.place };
-        delete place.autoHash;
-        try {
-          history.replaceState({ place }, "");
-          pendingPlace.place = place;
-          sessionStore.removeItem(SCROLL_KEY);
-        } catch (e) {}
-        return;
-      }
       if (pendingPlace.place) applyPlace(pendingPlace.place);
       else if (pendingPlace.hash) scrollToHash();
       pendingPlace = null;
@@ -889,7 +914,7 @@
     if (!pendingPlace) persistScroll(location.hash);
     else if (pendingPlace.place && pendingPlace.place.autoHash === undefined &&
              pendingPlace.place.sourceLine === undefined) {
-      // The watch can interrupt a history traversal or an empty revision.
+      // The watch can interrupt a history traversal or a restore.
       storePlace({ ...pendingPlace.place, autoHash: pendingPlace.hash });
     }
     location.reload();
@@ -923,6 +948,8 @@
     try {
       history.pushState({ place: null }, "", url.pathname + url.search + url.hash);
     } catch (e) {}
+    // The reader chose somewhere else, even if it is not on the page yet.
+    heldPlace = null;
     scrollToHash();
     writeHistoryPlace();
   }
@@ -2559,6 +2586,7 @@
     if (pendingPlace) return;
     const place = ev.state && ev.state.place;
     cancelHistory();
+    heldPlace = null;
     if (validPlace(place)) applyPlace(place);
     else if (location.hash) scrollToHash();
   });
@@ -2567,6 +2595,7 @@
       if (scrollPane.scrollTop === viewerY) return;
       viewerY = null;
       scrollRemainder = 0;
+      heldPlace = null;
       pinAnchor();
       rememberHistory();
     }, { passive: true });
