@@ -1,0 +1,3 @@
+# Reviewed 2026-12-19: fake fixtures and false positives, exact file:rule:line (never a real credential;
+# rotate those instead). Commit-less, so a rebase does not invalidate them.
+viewer/pdf_confine_test.go:generic-api-key:24
