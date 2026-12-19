@@ -289,6 +289,27 @@ async function foldIdentity(page, name, dir, origin) {
   await page.locator(".vellum-article h2", { hasText: "Work" }).waitFor();
   await page.locator('[data-vellum="edit"]').click();
   await page.locator(".cm-editor").waitFor();
+  // .cm-editor appears before CodeMirror draws the fold gutter. Under load
+  // that gap is long enough that an immediate query reports "no gutter cell".
+  // Wait for the second fence's fold marker; a missing marker still fails.
+  const foldMarkerOnSecondFence = () => {
+    const lines = [...document.querySelectorAll(".cm-content .cm-line")];
+    const opens = lines.filter((l) => l.textContent.startsWith("```text"));
+    const line = opens[1];
+    if (!line) return false;
+    const gutter = [...document.querySelectorAll(".cm-foldGutter .cm-gutterElement")];
+    const rect = line.getBoundingClientRect();
+    const cell = gutter.find((g) => {
+      const r = g.getBoundingClientRect();
+      return r.bottom > rect.top + 1 && r.top < rect.bottom - 1;
+    });
+    return !!(cell && cell.querySelector("[title='Fold line']"));
+  };
+  try {
+    await page.waitForFunction(foldMarkerOnSecondFence, null, { timeout: 20000 });
+  } catch (e) {
+    // Fall through: the click path names why the marker is missing.
+  }
   const clicked = await page.evaluate(() => {
     const lines = [...document.querySelectorAll(".cm-content .cm-line")];
     const opens = lines.filter((l) => l.textContent.startsWith("```text"));
