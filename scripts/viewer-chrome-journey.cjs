@@ -13,7 +13,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
-const { freePort, isolatedEnv } = require("./journey-home.cjs");
+const { freePort, isolatedEnv, waitForHTTP } = require("./journey-home.cjs");
 const pw = require(path.join(__dirname, "..", "editor", "node_modules", "playwright"));
 
 const title = "Chrome journey";
@@ -795,16 +795,7 @@ async function readerPlace(page, name, dir, origin) {
   try {
     // All three engines share this listener. Wait for a real HTTP response
     // before racing the first navigation against server startup.
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const response = await fetch(origin);
-        await response.body.cancel();
-        break;
-      } catch (e) {
-        if (attempt >= 50 || server.exitCode !== null) throw e;
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
-    }
+    await waitForHTTP(origin, server);
     const readers = [["chromium", { channel: "chrome" }], ["firefox", {}], ["webkit", {}]]
       .filter(([n]) => !process.env.VELLUM_JOURNEY_BROWSER || process.env.VELLUM_JOURNEY_BROWSER === n);
     if (process.env.VELLUM_JOURNEY_ONLY !== "identity") {

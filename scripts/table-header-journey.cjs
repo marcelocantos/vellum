@@ -4,7 +4,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {spawn}=require('node:child_process');
 const {pathToFileURL}=require('node:url');
-const {freePort,isolatedEnv}=require('./journey-home.cjs');
+const {freePort,isolatedEnv,waitForHTTP}=require('./journey-home.cjs');
 (async()=>{
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vellum-table-header-'));
 const file=path.join(dir,'fixture.md');
@@ -13,6 +13,7 @@ const port=await freePort();
 const server=spawn(process.env.VELLUM_BINARY || './vellum',['serve-view','--addr',`127.0.0.1:${port}`],{stdio:'inherit',env:isolatedEnv({HOME:path.join(dir,'home')})});
 let browser;
 try {
+await waitForHTTP(`http://127.0.0.1:${port}`, server);
 browser=await chromium.launch({headless:true,channel:'chrome'});
 const page=await browser.newPage();page.on('pageerror',e=>console.error(e));
 await page.goto(`http://127.0.0.1:${port}`+pathToFileURL(file).pathname);

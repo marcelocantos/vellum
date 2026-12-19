@@ -42,4 +42,19 @@ async function freePort() {
   return port;
 }
 
-module.exports = { freePort, isolatedEnv, listenLoopback };
+// Wait until serve-view answers HTTP. Journeys that navigate as soon as
+// the process is spawned race startup and fail with CONNECTION_REFUSED.
+async function waitForHTTP(origin, server) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await fetch(origin);
+      await response.body.cancel();
+      return;
+    } catch (e) {
+      if (attempt >= 50 || (server && server.exitCode !== null)) throw e;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
+
+module.exports = { freePort, isolatedEnv, listenLoopback, waitForHTTP };
