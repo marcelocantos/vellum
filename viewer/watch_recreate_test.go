@@ -72,8 +72,8 @@ func TestWatch_RepeatedChurnTracksTheLatestState(t *testing.T) {
 	if msg := readWatchText(t, ctx, conn); !strings.HasPrefix(msg, "stamp ") {
 		t.Fatalf("first %q", msg)
 	}
-	// Off macOS the watcher polls every 400ms, and dialWatch gives the
-	// whole test 5s, so keep the churn short.
+	// Off macOS the watcher polls every 400ms. Keep the churn short so a
+	// stuck watch still fails inside dialWatch's lifetime.
 	const cycles = 3
 	for i := 0; i < cycles; i++ {
 		if err := os.Remove(md); err != nil {

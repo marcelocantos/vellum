@@ -25,7 +25,10 @@ func watchWSURL(tsURL, absPath string) string {
 
 func dialWatch(t *testing.T, origin, absPath string) (*websocket.Conn, context.Context, context.CancelFunc) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// The connection lifetime covers every read in the test. 5s was enough
+	// on a quiet Mac and expired on the Windows VM under load, before the
+	// stamp the test was waiting for arrived.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	conn, _, err := websocket.Dial(ctx, watchWSURL(origin, absPath), nil)
 	if err != nil {
 		cancel()
