@@ -604,3 +604,84 @@ func TestListenAndServe_AdvertisesT3WhileRunning(t *testing.T) {
 		t.Fatal("the discovery file outlived the server")
 	}
 }
+
+// TestT3_UncleanCardPathsAreNotFound: the mux redirects an unclean path to
+// its cleaned form, which for these would land outside the card directory.
+func TestT3_UncleanCardPathsAreNotFound(t *testing.T) {
+	f := newT3Fixture(t)
+	f.ask(t, linkRequest("r1", f.doc))
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for _, p := range []string{
+		t3CardPrefix + "_vellum/../t3",
+		t3CardPrefix + "f/..%2ft3",
+		t3CardPrefix + "f/../t3",
+		t3CardPrefix + "..",
+		t3CardPrefix + "f/./x",
+		t3CardPrefix + "_vellum//x",
+	} {
+		req, _ := http.NewRequest(http.MethodGet, f.ts.URL+p, nil)
+		resp, err := noRedirect.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s: status %d (Location %q), want 404", p, resp.StatusCode, resp.Header.Get("Location"))
+		}
+	}
+}
+
+func TestT3Advertise_ExclusiveTempAndPrivateDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permissions and symlinks")
+	}
+	addr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 49152}
+	ident, err := t3IdentityFor(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A planted link at the temp name is replaced, never written through.
+	data := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	dir := filepath.Join(data, "t3code", "plugins")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name := "github.com+marcelocantos+vellum+49152.json"
+	if err := os.Symlink(victim, filepath.Join(dir, "."+name+".tmp")); err != nil {
+		t.Fatal(err)
+	}
+	remove, err := t3Advertise(ident, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remove()
+	if got, _ := os.ReadFile(victim); string(got) != "keep" {
+		t.Fatalf("the secret went through a planted link: %q", got)
+	}
+	if info, err := os.Stat(filepath.Join(dir, name)); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("manifest %v, %v", info, err)
+	}
+
+	// A directory others can write is refused, and nothing is written there.
+	shared := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", shared)
+	open := filepath.Join(shared, "t3code", "plugins")
+	if err := os.MkdirAll(open, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := t3Advertise(ident, addr); err == nil {
+		t.Fatal("advertised into a world-writable directory")
+	}
+	if entries, _ := os.ReadDir(open); len(entries) != 0 {
+		t.Fatalf("wrote into a world-writable directory: %v", entries)
+	}
+}

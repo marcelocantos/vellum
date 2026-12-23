@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -196,11 +198,25 @@ func DefaultT3Addr(viewAddr string) string {
 // "L" and cannot be mistaken for "f" or "_vellum". Paths outside the card
 // directory are unchanged; ok is false for a card-directory path that names
 // nothing.
-func embeddedRoute(path string) (route string, ok bool) {
-	rest, inCard := strings.CutPrefix(path, t3CardPrefix)
+func embeddedRoute(reqPath string) (route string, ok bool) {
+	rest, inCard := strings.CutPrefix(reqPath, t3CardPrefix)
 	if !inCard {
-		return path, true
+		return reqPath, true
 	}
+	route, ok = cardRoute(rest)
+	if !ok {
+		return "", false
+	}
+	// The mux redirects an unclean path to its cleaned form, and for
+	// "/c/_vellum/../t3" or "/c/.." that form lies outside the card
+	// directory. A card path that is not already clean names nothing.
+	if path.Clean(route) != strings.TrimRight(route, "/") {
+		return "", false
+	}
+	return route, true
+}
+
+func cardRoute(rest string) (route string, ok bool) {
 	switch {
 	case rest == "":
 		return "", false
@@ -719,9 +735,21 @@ func t3Advertise(ident *t3Identity, ln net.Addr) (remove func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	// T3 ignores a directory other users can write to.
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
+	}
+	// T3 ignores a directory other users can write to, since they could
+	// plant a manifest in it, and a link in its place could take the
+	// secret elsewhere. Check before writing anything.
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a plain directory (mode %v)", dir, info.Mode())
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
+		return nil, fmt.Errorf("%s is writable by other users (mode %v), so T3 Code ignores it; chmod go-w it", dir, info.Mode().Perm())
 	}
 	port := strconv.Itoa(ta.Port)
 	body, err := json.MarshalIndent(t3Manifest{
@@ -743,11 +771,7 @@ func t3Advertise(ident *t3Identity, ln net.Addr) (remove func(), err error) {
 	// T3 skips names that begin with a dot, so a half-written file is
 	// never read.
 	tmp := filepath.Join(dir, "."+name+".tmp")
-	if err := os.WriteFile(tmp, body, 0o600); err != nil {
-		return nil, err
-	}
-	// A leftover temp file from a crash may have wider permissions.
-	if err := os.Chmod(tmp, 0o600); err != nil {
+	if err := writePrivateExclusive(tmp, body); err != nil {
 		_ = os.Remove(tmp)
 		return nil, err
 	}
@@ -760,6 +784,31 @@ func t3Advertise(ident *t3Identity, ln net.Addr) (remove func(), err error) {
 			_ = os.Remove(path)
 		}
 	}, nil
+}
+
+// writePrivateExclusive writes body to a new file at path, readable by its
+// owner only. A leftover from a crash (or a planted file or link) is removed
+// first, which removes a link rather than its target, and the create is
+// exclusive (O_EXCL, which also refuses a symlink), so the write cannot
+// land in a file someone else holds. 0600 is applied outright, since the
+// create mode is filtered by the umask.
+func writePrivateExclusive(path string, body []byte) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Chmod(0o600); err != nil && runtime.GOOS != "windows" {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(body); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // serveT3 runs the T3 listener at Server.T3Addr until ctx ends. It never

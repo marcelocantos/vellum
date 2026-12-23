@@ -69,9 +69,18 @@ func (i *t3Identity) proof(context, nonce string) string {
 	return t3Proof(i.secret, context, T3PluginID, i.baseURL, nonce)
 }
 
-// usableT3Nonce reports whether T3's challenge is worth answering.
+// usableT3Nonce reports whether T3's challenge is worth answering: a
+// non-empty, bounded string of lowercase hex, as T3 sends.
 func usableT3Nonce(nonce string) bool {
-	return nonce != "" && len(nonce) <= t3NonceLimit
+	if nonce == "" || len(nonce) > t3NonceLimit {
+		return false
+	}
+	for i := 0; i < len(nonce); i++ {
+		if c := nonce[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) t3Logf(format string, args ...any) {

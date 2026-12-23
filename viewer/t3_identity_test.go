@@ -20,23 +20,38 @@ import (
 	"github.com/coder/websocket"
 )
 
-// The vector is shared by every plugin repo, computed with node:crypto from the
-// v2 message "t3code-plugin-proof-v2\n" + ctx + "\n" + id + "\n" + baseUrl +
-// "\n" + nonce. T3's own function had not landed when it was written.
+// T3's published test vector (docs/operations/panel-plugins.md, "Proving
+// identity", in the T3 Code repo).
 const (
-	t3VectorSecret = "test-secret-0123456789abcdefghijklmnopqrstuv"
+	t3VectorSecret = "t3code-test-vector-secret-0123456789abcdef"
 	t3VectorID     = "github.com/example/example"
 	t3VectorURL    = "http://127.0.0.1:49152/plugins/t3"
 	t3VectorNonce  = "00112233445566778899aabbccddeeff"
 )
 
-func TestT3Proof_MatchesTheSharedVector(t *testing.T) {
+func TestT3Proof_MatchesT3sPublishedVector(t *testing.T) {
 	for context, want := range map[string]string{
-		t3ProofProbe:  "ab1b8786651afb6bb9311e38202ed656fb3cac5bf103e95f2dfe000273ac808a",
-		t3ProofSocket: "c62c11831933df01340646e809349c2fa9e1051d3a864c27d85f1fb242299f0a",
+		t3ProofProbe:  "7b0598f367d35fadc25c5981790b2f08e694dd9ead7d96835707448dc574f627",
+		t3ProofSocket: "befdf9c1832237598f0e58883c735ac32f3d7a007ce396703dc704fad011c78a",
 	} {
 		if got := t3Proof(t3VectorSecret, context, t3VectorID, t3VectorURL, t3VectorNonce); got != want {
 			t.Errorf("%s proof %s, want %s", context, got, want)
+		}
+	}
+}
+
+func TestUsableT3Nonce_IsBoundedLowercaseHex(t *testing.T) {
+	for nonce, want := range map[string]bool{
+		t3VectorNonce:                        true,
+		strings.Repeat("a", t3NonceLimit):    true,
+		strings.Repeat("a", t3NonceLimit+1):  false,
+		"":                                   false,
+		"00112233445566778899AABBCCDDEEFF":   false,
+		"0011zz":                             false,
+		"00112233445566778899aabbccddeeff\n": false,
+	} {
+		if got := usableT3Nonce(nonce); got != want {
+			t.Errorf("usableT3Nonce(%q) = %v, want %v", nonce, got, want)
 		}
 	}
 }
