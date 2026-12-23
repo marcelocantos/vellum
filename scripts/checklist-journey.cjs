@@ -1,0 +1,324 @@
+// Checklist journey: in Chrome and Firefox at phone width, through the remote
+// reader of a real serve-view, a ticked item moves into a collapsed Done
+// section after its list and an unticked one returns to its place.
+//
+// Two readers are started. One has task write-back off (the default): ticks
+// are kept in the browser, the page says so, and nothing is ever sent to the
+// reader or written to the file. The other has `task_writeback: true`: each
+// tick flips one marker in the file. Both must keep the file's own order
+// (display only), survive a reload, and refuse what they should.
+//
+// The rule under test: the file's line order is never changed. Items are
+// ticked 3, 1, 2 and 2 is unticked; the open list and the Done list both
+// follow file order, and the file's lines differ from the original only in
+// their markers.
+//
+// Playwright comes from editor/node_modules (`npm ci` there), with Chrome and
+// Playwright's Firefox (npx playwright install firefox).
+const path = require("node:path");
+const fs = require("node:fs");
+const os = require("node:os");
+const { spawn } = require("node:child_process");
+const { freePort, isolatedEnv } = require("./journey-home.cjs");
+const pw = require(path.join(__dirname, "..", "editor", "node_modules", "playwright"));
+
+const PHONE = { width: 390, height: 844 };
+const failures = [];
+function check(ok, message) {
+  if (!ok) failures.push(message);
+}
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const original = [
+  "# Release checklist",
+  "",
+  "## Group A",
+  "",
+  "- [ ] item-1 first",
+  "- [ ] item-2 second",
+  "- [ ] item-3 third",
+  "- [ ] item-4 fourth",
+  "- [x] item-5 fifth, ticked in the file",
+  "",
+  "Some prose between the groups.",
+  "",
+  "## Group B",
+  "",
+  "- [ ] other-1",
+  "- [ ] other-2",
+  "",
+].join("\n");
+
+// The marker is the only thing a tick may change on a line.
+function stripMarkers(text) {
+  return text.replace(/^(\s*[-*+] )\[[ xX]\]/gm, "$1[?]");
+}
+
+async function startReader(dir, name, writeback) {
+  const home = path.join(dir, name + "-home");
+  const work = path.join(dir, name + "-work");
+  fs.mkdirSync(path.join(home, ".config", "vellum"), { recursive: true });
+  fs.mkdirSync(work, { recursive: true });
+  const viewPort = await freePort();
+  const remotePort = await freePort();
+  const remote = "http://127.0.0.1:" + remotePort;
+  fs.writeFileSync(
+    path.join(home, ".config", "vellum", "config.yaml"),
+    [
+      "viewer:",
+      "  remote:",
+      "    url: " + remote,
+      "    addr: 127.0.0.1:" + remotePort,
+      "    folders:",
+      "      - " + work,
+      writeback ? "    task_writeback: true" : "",
+      "",
+    ].join("\n"),
+  );
+  const doc = path.join(work, "checklist.md");
+  fs.writeFileSync(doc, original);
+  const secret = path.join(dir, name + "-outside.md");
+  fs.writeFileSync(secret, "# Outside\n\n- [ ] not yours\n");
+  const server = spawn(process.env.VELLUM_BINARY || "./vellum", ["serve-view", "--addr", "127.0.0.1:" + viewPort], {
+    stdio: "inherit",
+    env: isolatedEnv({ HOME: home }),
+  });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await fetch(remote + "/healthz");
+      await response.body.cancel();
+      if (response.ok) break;
+    } catch (e) {}
+    if (attempt >= 100 || server.exitCode !== null) throw Error("the reader on " + remote + " did not start");
+    await sleep(100);
+  }
+  return { server, remote, doc, secret, url: remote + "/view?path=" + encodeURIComponent(doc) };
+}
+
+// What the page shows: for each list, its open items and its Done items in
+// the order they appear, and the Done summary.
+function groups(page) {
+  return page.evaluate(() => {
+    const text = (li) => {
+      const c = li.cloneNode(true);
+      c.querySelectorAll("ul, ol, details").forEach((n) => n.remove());
+      return c.textContent.replace(/\s+/g, " ").trim().split(" ")[0];
+    };
+    return Array.from(document.querySelectorAll(".vellum-article details.vellum-done")).map((det) => {
+      const list = det.previousElementSibling;
+      return {
+        open: Array.from(list.querySelectorAll(":scope > li")).map(text),
+        done: Array.from(det.querySelectorAll(":scope > .vellum-done-list > li")).map(text),
+        summary: det.querySelector("summary").textContent,
+        expanded: det.open,
+        listHidden: list.hidden,
+      };
+    });
+  });
+}
+
+async function until(page, want, label, ms = 5000) {
+  const end = Date.now() + ms;
+  let last;
+  for (;;) {
+    last = await groups(page);
+    if (want(last)) return last;
+    if (Date.now() > end) {
+      failures.push(label + ": " + JSON.stringify(last));
+      return last;
+    }
+    await sleep(50);
+  }
+}
+
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function box(page, label) {
+  return page.locator("li.task-list-item", { hasText: label }).locator("input[type=checkbox]").first();
+}
+
+async function open(page, url) {
+  await page.goto(url);
+  await page.waitForSelector(".vellum-article details.vellum-done");
+}
+
+async function noSideways(page, label) {
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  check(over <= 1, label + ": the page scrolls sideways by " + over + "px at phone width");
+}
+
+async function writeBackJourney(browser, name, reader) {
+  const ctx = await browser.newContext({ viewport: PHONE });
+  // Consent to edit the file is asked once; the journey has already given it.
+  await ctx.addInitScript(() => localStorage.setItem("vellum-task-edit", "1"));
+  const page = await ctx.newPage();
+  page.on("pageerror", (e) => failures.push(name + ": page error " + e.message));
+  const posts = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST") posts.push(r.url());
+  });
+  await open(page, reader.url);
+  const label = name + " (write-back)";
+
+  const note = await page.locator(".vellum-tasks-note").innerText();
+  check(note.includes("Ticks are saved to the file"), label + ": the page does not say ticks are saved to the file: " + note);
+  check(!note.includes("cannot change"), label + ": the page claims it cannot change the file: " + note);
+  let g = await groups(page);
+  check(
+    eq(g[0].open, ["item-1", "item-2", "item-3", "item-4"]) && eq(g[0].done, ["item-5"]) && g[0].summary === "Done (1 of 5)" && !g[0].expanded,
+    label + ": group A starts wrong: " + JSON.stringify(g[0]),
+  );
+  check(eq(g[1].open, ["other-1", "other-2"]) && g[1].done.length === 0 && g[1].summary === "0 of 2 done", label + ": group B starts wrong: " + JSON.stringify(g[1]));
+  await noSideways(page, label);
+
+  // Tick 3, then 1, then 2, then untick 2.
+  for (const item of ["item-3", "item-1", "item-2"]) {
+    await box(page, item).check();
+  }
+  g = await until(page, (x) => eq(x[0].open, ["item-4"]) && eq(x[0].done, ["item-1", "item-2", "item-3", "item-5"]), label + ": after ticking 3, 1, 2");
+  check(g[0].summary === "Done (4 of 5)", label + ": count after three ticks: " + g[0].summary);
+  check(!g[0].expanded, label + ": the Done section opened by itself");
+  await page.locator("details.vellum-done > summary").first().click();
+  await box(page, "item-2").uncheck();
+  g = await until(page, (x) => eq(x[0].open, ["item-2", "item-4"]) && eq(x[0].done, ["item-1", "item-3", "item-5"]), label + ": after unticking 2");
+  check(g[0].summary === "Done (3 of 5)", label + ": count after unticking: " + g[0].summary);
+
+  // The file: markers only. Lines never move.
+  await sleep(300);
+  const after = fs.readFileSync(reader.doc, "utf8");
+  check(stripMarkers(after) === stripMarkers(original), label + ": the file's lines changed beyond their markers:\n" + after);
+  check(
+    after ===
+      original
+        .replace("- [ ] item-1", "- [x] item-1")
+        .replace("- [ ] item-3", "- [x] item-3"),
+    label + ": the file is not item 1, 3 and 5 ticked in place:\n" + after,
+  );
+  check(posts.length === 4, label + ": expected 4 writes, saw " + posts.length);
+
+  // Reload persistence.
+  await page.reload();
+  await page.waitForSelector(".vellum-article details.vellum-done");
+  g = await groups(page);
+  check(eq(g[0].open, ["item-2", "item-4"]) && eq(g[0].done, ["item-1", "item-3", "item-5"]), label + ": after reload: " + JSON.stringify(g[0]));
+  await noSideways(page, label + " after reload");
+
+  // Unticking an item inside Done puts it back among the open ones, in file order.
+  check(g[0].expanded, label + ": the Done section the reader opened closed itself on reload");
+  await box(page, "item-1").uncheck();
+  g = await until(page, (x) => eq(x[0].open, ["item-1", "item-2", "item-4"]) && eq(x[0].done, ["item-3", "item-5"]), label + ": item 1 back among the open items");
+
+  // A concurrent edit: another editor rewrites item 4 while this page is
+  // open (its watch is held back so the page cannot reload first).
+  const stale = await ctx.newPage();
+  await stale.routeWebSocket(/_vellum\/watch/, () => {});
+  await open(stale, reader.url);
+  const edited = fs.readFileSync(reader.doc, "utf8").replace("item-4 fourth", "item-4 fourth, reworded elsewhere");
+  fs.writeFileSync(reader.doc, edited);
+  const later = new Date(Date.now() + 2000);
+  fs.utimesSync(reader.doc, later, later);
+  // click, not check(): the refused tick reverts at once, which check() would report as a failed click.
+  await box(stale, "item-4").click();
+  await sleep(600);
+  const status = await stale.locator("#vellum-status").innerText().catch(() => "");
+  check(/reload/i.test(status) && /changed|moved|line/i.test(status), label + ": a stale tick was not refused visibly: " + JSON.stringify(status));
+  g = await groups(stale);
+  check(g[0].open.includes("item-4"), label + ": the refused item left the open list: " + JSON.stringify(g[0]));
+  check(fs.readFileSync(reader.doc, "utf8") === edited, label + ": a refused tick changed the file");
+  await stale.close();
+
+  // A path outside the served folders is refused, even from a real page
+  // carrying its own token; so is the page for it.
+  const token = await page.locator(".vellum-chrome").getAttribute("data-task-token");
+  const verdict = await page.evaluate(
+    async ({ outside, token }) => {
+      const r = await fetch("/_vellum/task-toggle?path=" + encodeURIComponent(outside) + "&index=0&line=3&checked=0&stamp=x", {
+        method: "POST",
+        headers: { "X-Vellum-CSRF": token },
+      });
+      const view = await fetch("/view?path=" + encodeURIComponent(outside));
+      return [r.status, view.status];
+    },
+    { outside: reader.secret, token },
+  );
+  check(verdict[0] === 403 && verdict[1] === 403, label + ": outside the roots answered " + JSON.stringify(verdict));
+  check(fs.readFileSync(reader.secret, "utf8") === "# Outside\n\n- [ ] not yours\n", label + ": the file outside the roots changed");
+  await ctx.close();
+}
+
+async function localJourney(browser, name, reader) {
+  const ctx = await browser.newContext({ viewport: PHONE });
+  const page = await ctx.newPage();
+  page.on("pageerror", (e) => failures.push(name + ": page error " + e.message));
+  const posts = [];
+  page.on("request", (r) => {
+    if (r.method() !== "GET" && r.method() !== "HEAD") posts.push(r.method() + " " + r.url());
+  });
+  await open(page, reader.url);
+  const label = name + " (local ticks)";
+
+  const note = await page.locator(".vellum-tasks-note").innerText();
+  check(/stay in this browser/.test(note) && /cannot change the file/.test(note), label + ": the page does not say ticks stay here: " + note);
+  const noConsent = await page.locator("#vellum-consent").isHidden();
+  check(noConsent, label + ": a consent to edit the file is showing");
+
+  for (const item of ["item-3", "item-1", "item-2"]) {
+    await box(page, item).check();
+  }
+  // Item 5 is ticked in the file, so it sits in the closed Done section.
+  await page.locator("details.vellum-done > summary").first().click();
+  await box(page, "item-5").uncheck();
+  let g = await until(page, (x) => eq(x[0].open, ["item-4", "item-5"]) && eq(x[0].done, ["item-1", "item-2", "item-3"]), label + ": after 3, 1, 2 ticked and 5 unticked");
+  check(g[0].summary === "Done (3 of 5)", label + ": count: " + g[0].summary);
+  await box(page, "item-2").uncheck();
+  g = await until(page, (x) => eq(x[0].open, ["item-2", "item-4", "item-5"]) && eq(x[0].done, ["item-1", "item-3"]), label + ": after unticking 2");
+
+  await page.reload();
+  await page.waitForSelector(".vellum-article details.vellum-done");
+  g = await groups(page);
+  check(eq(g[0].open, ["item-2", "item-4", "item-5"]) && eq(g[0].done, ["item-1", "item-3"]), label + ": ticks did not survive a reload: " + JSON.stringify(g[0]));
+  check(fs.readFileSync(reader.doc, "utf8") === original, label + ": the file was changed by a local tick");
+  check(posts.length === 0, label + ": the page sent " + JSON.stringify(posts));
+  await noSideways(page, label);
+
+  // The switch turns the grouping off: everything back in file order.
+  await page.locator(".vellum-tasks-switch").click();
+  g = await groups(page);
+  const all = await page.evaluate(() => Array.from(document.querySelectorAll(".vellum-article ul > li.task-list-item")).map((li) => li.textContent.trim().split(" ")[0]));
+  check(eq(all.slice(0, 5), ["item-1", "item-2", "item-3", "item-4", "item-5"]), label + ": with grouping off the items are not in file order: " + JSON.stringify(all));
+  await ctx.close();
+}
+
+(async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "vellum-checklist-journey-")));
+  const readers = [];
+  try {
+    const off = await startReader(dir, "off", false);
+    readers.push(off);
+    const on = await startReader(dir, "on", true);
+    readers.push(on);
+    const browsers = [["chromium", { channel: "chrome" }], ["firefox", {}]].filter(([n]) => !process.env.VELLUM_JOURNEY_BROWSER || process.env.VELLUM_JOURNEY_BROWSER === n);
+    for (const [name, opts] of browsers) {
+      const browser = await pw[name].launch({ headless: true, ...opts });
+      try {
+        // Each engine starts from the original file.
+        fs.writeFileSync(on.doc, original);
+        await writeBackJourney(browser, name, on);
+        await localJourney(browser, name, off);
+        console.log(name + ": checklist journey finished");
+      } finally {
+        await browser.close();
+      }
+    }
+  } finally {
+    for (const r of readers) r.server.kill("SIGTERM");
+  }
+  if (failures.length) {
+    console.error("FAIL:\n" + failures.join("\n"));
+    process.exit(1);
+  }
+  console.log("PASS: checklist journey");
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

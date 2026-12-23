@@ -313,8 +313,8 @@ tailscale serve --bg --https=18749 http://127.0.0.1:18749   # not tailscale funn
 
 A document's address is `<url>/view?path=<absolute path>`. Links between
 documents and images inside the folders work; nothing else does. The reader
-only reads: no editor, task toggles, PDF, clipboard, MCP or homepage, and
-only GET and HEAD. It serves Markdown and images only, never a path that
+only reads: no editor, PDF, clipboard, MCP or homepage, and only GET and
+HEAD, with one optional exception described under "Checklists" below. It serves Markdown and images only, never a path that
 resolves (symlinks followed) outside its folders, and never one with a
 dot-named folder or file below a listed folder (`.git`, `.env`, `.ssh`). It
 accepts only its published host name (or loopback). It makes no request
@@ -325,6 +325,35 @@ button you tap to open it. A folder may not be your
 home folder or `/`. With the reader on, the T3 Code plugin sends a tap on a
 Markdown link from another device (a phone) to the reader instead of T3
 showing the file as text; a click at this Mac still opens the browser here.
+
+#### Checklists
+
+A GFM task list (`- [ ] item`) is a checklist wherever it is shown. Ticking
+an item moves it into a collapsed "Done (n of N)" section at the bottom of
+its list; unticking returns it to its place. Items already ticked in the
+file start in Done. This is display only: the document's lines are never
+reordered, the open items and the Done items are each shown in the file's
+own order, and the Done switch in the note at the top of the checklist turns
+the grouping off (kept per browser).
+
+On the desktop viewer a tick edits the Markdown file (after a one-time
+consent). On the remote reader a tick is **kept in the browser only** by
+default, and the page says so: "Ticks stay in this browser. This reader
+cannot change the file." To let the remote reader tick the file itself:
+
+```yaml
+viewer:
+  remote:
+    task_writeback: true      # default false
+```
+
+That adds exactly one write to the reader: `POST /_vellum/task-toggle`
+flips one `[ ]` / `[x]` marker, only if the task's index, line, current
+state and the whole file's stamp (size, mtime, SHA-256) all match what
+the page rendered, only in a `.md` file inside the served folders (never a
+dot-named path), by atomic replace. The request must carry the page's own
+origin, same-origin fetch metadata and a per-page token. A stale page is
+refused with a visible message and a reload fixes it.
 
 Served folders are remembered (the newest 64) so open tabs survive a
 restart of the server. The same process hosts

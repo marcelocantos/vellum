@@ -166,8 +166,9 @@ func (s *Server) handleEdit(w http.ResponseWriter, r *http.Request) {
 	// Same critical section as handleTaskToggle. The body is already
 	// read; the stamp check and the write stay together so a second
 	// save or a task toggle that read this stamp cannot also commit.
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	mu := s.writeLock()
+	mu.Lock()
+	defer mu.Unlock()
 	info, err := s.statServed(absPath)
 	if servedStatus(w, r, err) {
 		return

@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/marcelocantos/vellum/convert"
 )
@@ -64,6 +65,14 @@ func toggleTask(src []byte, index, line int, checked bool) ([]byte, error) {
 	return out, nil
 }
 
+// writeLock is the lock writers take around a stamp check and its write.
+func (s *Server) writeLock() *sync.Mutex {
+	if s.sharedWriteMu != nil {
+		return s.sharedWriteMu
+	}
+	return &s.writeMu
+}
+
 func (s *Server) handleTaskToggle(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -97,8 +106,9 @@ func (s *Server) handleTaskToggle(w http.ResponseWriter, r *http.Request) {
 	// that landed while preparing the toggle is refused.
 	// writeMu keeps a second click that read the old stamp from writing
 	// after this one has committed.
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	mu := s.writeLock()
+	mu.Lock()
+	defer mu.Unlock()
 	src, info, err := s.readServed(absPath)
 	if servedStatus(w, r, err) {
 		return

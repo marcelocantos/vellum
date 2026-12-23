@@ -1198,3 +1198,136 @@ html[data-vellum-theme="system"] .vellum-theme-btn .vellum-icon-system {
   padding: 0.35em 0.6em;
   cursor: pointer;
 }
+
+/* --- Checklists ---------------------------------------------------------
+   A ticked item moves into a collapsed Done section after its list (the
+   file keeps its own order; this is display only). */
+
+.vellum-tasks-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  margin: 0 0 1.25rem;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--v-border);
+  border-radius: 6px;
+  background: var(--v-bg-subtle);
+  color: var(--v-fg-muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.vellum-tasks-switch {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 1px solid var(--v-border-strong);
+  border-radius: 999px;
+  padding: 0.15rem 0.7rem;
+  cursor: pointer;
+}
+
+.vellum-tasks-switch[aria-pressed="true"] {
+  background: var(--v-accent);
+  border-color: var(--v-accent);
+  color: var(--v-accent-fg);
+}
+
+.vellum-article details.vellum-done {
+  margin: 0.5em 0 1em;
+  color: var(--v-fg-muted);
+}
+
+.vellum-article details.vellum-done[hidden] {
+  display: none;
+}
+
+.vellum-article details.vellum-done > summary {
+  display: inline-block;
+  cursor: pointer;
+  padding: 0.2em 0.1em;
+  font-size: 0.9em;
+  font-variant-numeric: tabular-nums;
+}
+
+.vellum-article details.vellum-done.is-empty > summary {
+  cursor: default;
+  list-style: none;
+  color: var(--v-fg-faint);
+}
+
+.vellum-article details.vellum-done.is-complete > summary {
+  color: var(--v-ok);
+}
+
+.vellum-article details.vellum-done > summary.is-bumped {
+  animation: vellum-done-bump 0.6s ease-out;
+}
+
+.vellum-article details.vellum-done .vellum-done-list {
+  margin: 0.25em 0 0;
+}
+
+.vellum-article details.vellum-done .vellum-done-list > li {
+  text-decoration: line-through;
+  text-decoration-color: var(--v-fg-faint);
+}
+
+.vellum-article li.vellum-task-leaving {
+  max-height: 0 !important;
+  margin-top: 0;
+  margin-bottom: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: max-height 0.22s ease, opacity 0.15s ease, margin 0.22s ease, padding 0.22s ease;
+}
+
+.vellum-article li.vellum-task-entering {
+  animation: vellum-task-enter 0.3s ease-out;
+}
+
+@keyframes vellum-done-bump {
+  0% {
+    color: var(--v-accent);
+    transform: translateX(0);
+  }
+  30% {
+    color: var(--v-accent);
+    transform: translateX(3px);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
+@keyframes vellum-task-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* A fingertip, not a pointer: the box is easier to hit. */
+@media (pointer: coarse) {
+  .vellum-article .task-list-item input[type="checkbox"] {
+    width: 1.3em;
+    height: 1.3em;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vellum-article li.vellum-task-leaving,
+  .vellum-article li.vellum-task-entering,
+  .vellum-article details.vellum-done > summary.is-bumped {
+    animation: none;
+    transition: none;
+  }
+}

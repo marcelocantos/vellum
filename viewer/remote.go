@@ -5,6 +5,10 @@ package viewer
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html"
@@ -27,8 +31,11 @@ import (
 // reverse proxy the user runs (tailscale serve) publishes it under
 // RemoteReader.URL. It differs from the view listener in four ways:
 //
-//   - It reads and never writes: no editor, no task toggle, no clipboard,
-//     no reveal, no PDF, no /mcp, no homepage. Only GET and HEAD.
+//   - It reads and never writes: no editor, no clipboard, no reveal, no
+//     PDF, no /mcp, no homepage. Only GET and HEAD, with one exception:
+//     when RemoteReader.TaskWriteback is on, POST /_vellum/task-toggle
+//     ticks or unticks one checklist item (remoteTaskToggle). Off by
+//     default; without it a page keeps ticks in the reader's browser.
 //   - It serves only RemoteReader.Folders. No request grants a folder,
 //     and the view listener's granted folders do not apply.
 //   - Below a folder, nothing whose resolved path has a component that
@@ -64,6 +71,9 @@ type RemoteReader struct {
 	Addr string
 	// Folders are the only folders served, absolute.
 	Folders []string
+	// TaskWriteback allows the one write: toggling a checklist marker in
+	// a served Markdown file. Everything else stays read-only.
+	TaskWriteback bool
 }
 
 // remoteImageTypes are the files /f/ serves on the remote reader. SVG is
@@ -114,7 +124,13 @@ func (rr *RemoteReader) validate() (origin, host string, err error) {
 // newRemoteServer is the Server the remote listener runs: the same
 // rendering settings as s, its own folders, no grants, and read-only pages.
 func (s *Server) newRemoteServer() *Server {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		// No randomness, no token: every toggle is refused.
+		key = nil
+	}
 	return &Server{
+		csrfKey:         key,
 		Log:             s.Log,
 		CacheDir:        s.CacheDir,
 		Style:           s.Style,
@@ -129,6 +145,8 @@ func (s *Server) newRemoteServer() *Server {
 		Roots:           append([]string(nil), s.Remote.Folders...),
 		readOnly:        true,
 		noDotted:        true,
+		taskWriteback:   s.Remote.TaskWriteback,
+		sharedWriteMu:   s.writeLock(),
 		// Never read the view listener's persisted grants.
 		grantsLoaded: true,
 	}
@@ -161,12 +179,21 @@ func (s *Server) RemoteHandler(origin, host string) http.Handler {
 	mux.HandleFunc(ChromeFaviconPath, s.handleFavicon)
 	mux.Handle(ChromeKaTeXPrefix, http.StripPrefix(ChromeKaTeXPrefix, http.FileServerFS(embed.KaTeX())))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		toggle := s.taskWriteback && r.Method == http.MethodPost && r.URL.Path == ChromeTaskTogglePath
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !toggle {
 			http.Error(w, "this reader is read-only", http.StatusMethodNotAllowed)
 			return
 		}
 		if !remoteRequestAllowed(r, origin, host) {
 			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if toggle {
+			// The one write. It is its own route, never in the mux above,
+			// so nothing else can reach it by accident.
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set(cspHeader, lockdownCSP)
+			s.remoteTaskToggle(w, r, origin)
 			return
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -202,6 +229,95 @@ func remoteRequestAllowed(r *http.Request, origin, host string) bool {
 		}
 	}
 	return true
+}
+
+// ChromeCSRFHeader carries a remote page's task-toggle token.
+const ChromeCSRFHeader = "X-Vellum-CSRF"
+
+// csrfToken is the token a remote page for abs carries: an HMAC of the
+// path under a key that lives only in this process. A page from another
+// site cannot read it, and it cannot send a custom header cross-site
+// without a preflight this listener never answers.
+func (s *Server) csrfToken(abs string) string {
+	if len(s.csrfKey) == 0 {
+		return ""
+	}
+	mac := hmac.New(sha256.New, s.csrfKey)
+	mac.Write([]byte("task-toggle\x00" + abs))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// remoteTaskToggle is the remote reader's only write: handleTaskToggle,
+// the same code the view listener runs (one marker flipped, only if the
+// index, the line, the state and the whole file's stamp all match what
+// the page rendered; Markdown files only; inside the served folders and
+// no dotted component; atomic replace), behind four checks of its own:
+// the Origin header is present and is the published origin, a fetch
+// metadata header that is present says same-origin, the request carries
+// the page's token for this path, and nothing else is allowed through.
+func (s *Server) remoteTaskToggle(w http.ResponseWriter, r *http.Request, origin string) {
+	deny := func(reason string) {
+		s.logf("remote task toggle refused: %s (%s)", reason, r.RemoteAddr)
+		http.Error(w, "forbidden: "+reason, http.StatusForbidden)
+	}
+	origins := r.Header.Values("Origin")
+	if len(origins) != 1 || !(strings.EqualFold(origins[0], origin) || strings.EqualFold(origins[0], requestOrigin(r))) {
+		deny("the request does not come from this reader's own page")
+		return
+	}
+	for _, site := range r.Header.Values(secFetchSiteHeader) {
+		if site != secFetchSiteSameOrigin {
+			deny("the request does not come from this reader's own page")
+			return
+		}
+	}
+	abs, err := queryAbsPath(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	want := s.csrfToken(abs)
+	got := r.Header.Get(ChromeCSRFHeader)
+	if want == "" || !hmac.Equal([]byte(got), []byte(want)) {
+		deny("this page is out of date (the reader restarted); reload it")
+		return
+	}
+	rec := &statusRecorder{ResponseWriter: w}
+	s.handleTaskToggle(rec, r)
+	s.logf("remote task toggle %s line %s from %s: status %d", abs, r.URL.Query().Get("line"), r.RemoteAddr, rec.status())
+}
+
+// statusRecorder remembers the status a handler answered with.
+type statusRecorder struct {
+	http.ResponseWriter
+	code int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	if r.code == 0 {
+		r.code = code
+	}
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	if r.code == 0 {
+		r.code = http.StatusOK
+	}
+	return r.ResponseWriter.Write(b)
+}
+
+func (r *statusRecorder) status() int {
+	if r.code == 0 {
+		return http.StatusOK
+	}
+	return r.code
+}
+
+func (s *Server) logf(format string, args ...any) {
+	if s.Log != nil {
+		s.Log(fmt.Sprintf(format, args...))
+	}
 }
 
 func (s *Server) handleRemoteView(w http.ResponseWriter, r *http.Request) {

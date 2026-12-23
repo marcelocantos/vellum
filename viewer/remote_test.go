@@ -21,6 +21,7 @@ import (
 const testRemoteURL = "https://mac.example.ts.net:18749"
 
 type remoteFixture struct {
+	remote  *Server
 	ts      *httptest.Server
 	root    string
 	doc     string
@@ -30,6 +31,12 @@ type remoteFixture struct {
 // newRemoteFixture serves one folder with a document, an image, a hidden
 // folder, a symlink out of the folder, and a document beside the folder.
 func newRemoteFixture(t *testing.T) *remoteFixture {
+	t.Helper()
+	return newRemoteFixtureWith(t, false)
+}
+
+// newRemoteFixtureWith is newRemoteFixture with task write-back on or off.
+func newRemoteFixtureWith(t *testing.T, writeback bool) *remoteFixture {
 	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -49,6 +56,7 @@ func newRemoteFixture(t *testing.T) *remoteFixture {
 	for path, body := range map[string]string{
 		f.doc:                                    "# Ideas\n\nSee [other](other.md#part).\n\n![pic](pic.png)\n\n- [ ] a task\n",
 		filepath.Join(root, "other.md"):          "# Other\n\n## Part\n",
+		filepath.Join(root, "list.md"):           "# List\n\n- [ ] one\n- [ ] two\n- [x] three\n- [ ] four\n",
 		filepath.Join(root, ".secret", "x.md"):   "# hidden\n",
 		filepath.Join(root, "table.csv"):         "a,b\n",
 		f.outside:                                "# private\n",
@@ -66,13 +74,14 @@ func newRemoteFixture(t *testing.T) *remoteFixture {
 	}
 	main := &Server{
 		CacheDir: filepath.Join(base, "cache"),
-		Remote:   &RemoteReader{URL: testRemoteURL, Folders: []string{root}},
+		Remote:   &RemoteReader{URL: testRemoteURL, Folders: []string{root}, TaskWriteback: writeback},
 	}
 	origin, host, err := main.Remote.validate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.ts = httptest.NewServer(main.newRemoteServer().RemoteHandler(origin, host))
+	f.remote = main.newRemoteServer()
+	f.ts = httptest.NewServer(f.remote.RemoteHandler(origin, host))
 	t.Cleanup(f.ts.Close)
 	return f
 }

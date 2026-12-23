@@ -62,6 +62,12 @@ type Server struct {
 	// path has a dot-named component.
 	readOnly bool
 	noDotted bool
+	// taskWriteback, with readOnly, is the one write the remote reader
+	// allows: ticking a checklist item (remote.go).
+	taskWriteback bool
+	// csrfKey signs the token each remote page carries for its task
+	// toggles. It lives as long as the process.
+	csrfKey []byte
 	// Log, when non-nil, receives one-line notes about the T3 listener.
 	Log func(msg string)
 	// OpenURL, when non-nil, replaces the OS open for a link T3 says was
@@ -129,6 +135,11 @@ type Server struct {
 	// toggle or an editor save, so two writers that saw the same stamp
 	// cannot both succeed.
 	writeMu sync.Mutex
+	// sharedWriteMu, when set, is the lock writers take instead of
+	// writeMu: the remote reader's Server shares the view server's, so a
+	// toggle through one listener cannot interleave with a write through
+	// the other.
+	sharedWriteMu *sync.Mutex
 
 	// Roots are folders served from the start. Every other folder is
 	// served once the user opens a document in it (see roots.go).
@@ -542,7 +553,7 @@ func (s *Server) serveMarkdown(w http.ResponseWriter, r *http.Request, absPath s
 	}
 	page = lazyLoadImages(page)
 	nonce := newNonce()
-	page = injectChrome(page, &chromePage{SourcePath: absPath, Nonce: nonce, Stamp: stamp, Embedded: embedded, ReadOnly: s.readOnly})
+	page = injectChrome(page, &chromePage{SourcePath: absPath, Nonce: nonce, Stamp: stamp, Embedded: embedded, ReadOnly: s.readOnly, TaskToken: s.taskToken(absPath)})
 	// A cache-dir failure must not hide a document that is already rendered.
 	_ = s.noteRecent(absPath)
 
@@ -558,6 +569,16 @@ func (s *Server) serveMarkdown(w http.ResponseWriter, r *http.Request, absPath s
 		return
 	}
 	_, _ = io.WriteString(w, page)
+}
+
+// taskToken is the token a remote page for absPath sends with its task
+// toggles; empty where the page cannot write (anywhere but a remote
+// reader with task write-back on), so the page keeps ticks to itself.
+func (s *Server) taskToken(absPath string) string {
+	if !s.readOnly || !s.taskWriteback {
+		return ""
+	}
+	return s.csrfToken(absPath)
 }
 
 // pageCSP is the policy for a document page: documentCSP, or on the

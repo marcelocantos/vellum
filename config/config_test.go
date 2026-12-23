@@ -151,3 +151,29 @@ func TestLoad_ViewerFolders(t *testing.T) {
 		t.Fatalf("got %v, %v; want [%s]", got, err, root)
 	}
 }
+
+func TestLoad_RemoteTaskWriteback(t *testing.T) {
+	for _, tc := range []struct {
+		yaml string
+		want bool
+	}{
+		{"viewer:\n  remote:\n    url: https://h.example:18749\n", false},
+		{"viewer:\n  remote:\n    url: https://h.example:18749\n    task_writeback: true\n", true},
+	} {
+		dir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", dir)
+		if err := os.MkdirAll(filepath.Join(dir, "vellum"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "vellum", "config.yaml"), []byte(tc.yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Viewer.Remote.TaskWriteback; got != tc.want {
+			t.Errorf("%q: TaskWriteback %v, want %v", tc.yaml, got, tc.want)
+		}
+	}
+}

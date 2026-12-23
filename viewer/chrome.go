@@ -66,6 +66,10 @@ type chromePage struct {
 	// ReadOnly marks a page from the remote reader (remote.go): no editor,
 	// and task checkboxes do not toggle.
 	ReadOnly bool
+	// TaskToken is the token a remote page sends with a task toggle
+	// (Server.taskToken). A ReadOnly page without one holds ticks in the
+	// reader's browser and says so.
+	TaskToken string
 }
 
 // apiRoot is where the viewer's own routes are, as this page writes them.
@@ -352,6 +356,11 @@ func chromeOpen(page *chromePage) string {
 		attrs += ` data-waiting="1"`
 	} else if page.ReadOnly {
 		attrs += ` data-readonly`
+		if page.TaskToken != "" {
+			attrs += ` data-task-token="` + page.TaskToken + `"`
+		} else {
+			attrs += ` data-tasks="local"`
+		}
 	} else {
 		editor := page.apiRoot() + strings.TrimPrefix(editorEntryURL(), ChromePrefix)
 		attrs += ` data-editor="` + html.EscapeString(editor) + `"`

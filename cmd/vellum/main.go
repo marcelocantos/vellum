@@ -402,7 +402,7 @@ func runServeView(args []string) error {
 		if err != nil {
 			return err
 		}
-		srv.Remote = &viewer.RemoteReader{URL: rc.Remote.URL, Addr: rc.Remote.Addr, Folders: remoteFolders}
+		srv.Remote = &viewer.RemoteReader{URL: rc.Remote.URL, Addr: rc.Remote.Addr, Folders: remoteFolders, TaskWriteback: rc.Remote.TaskWriteback}
 	}
 	switch t3Addr {
 	case t3AddrOff:

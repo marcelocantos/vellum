@@ -57,6 +57,10 @@ type Remote struct {
 	Addr string `yaml:"addr,omitempty"`
 	// Folders are the only folders it serves; "~" is the home folder.
 	Folders []string `yaml:"folders,omitempty"`
+	// TaskWriteback lets the reader tick a checklist item in the Markdown
+	// file itself (viewer.RemoteReader.TaskWriteback). Off, the default:
+	// ticks stay in the reader's browser and the file is never written.
+	TaskWriteback bool `yaml:"task_writeback,omitempty"`
 }
 
 // homePrefix is how a configured path names the home folder.

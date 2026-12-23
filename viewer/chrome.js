@@ -396,10 +396,17 @@
   // toggles settle, anything but our own write reloads the page.
   let watchedDuringToggle = null;
 
+  // The watch's view of every file state this page wrote itself. The
+  // watch reports what is on disk when it notices, which can be an earlier
+  // write of ours after a later one was adopted (quick ticks down a
+  // checklist): that is not an edit by someone else and must not reload.
+  const ownStamps = new Set();
+
   function adoptStamp(stamp) {
     if (!stamp) return;
     taskStamp = stamp;
     loadStamp = stamp.split("/", 1)[0];
+    ownStamps.add(loadStamp);
   }
 
   // The server ends a write's answer, and a conflict's, with a line
@@ -954,6 +961,221 @@
     writeHistoryPlace();
   }
 
+  // --- Checklists -------------------------------------------------------
+  //
+  // A group is one list's run of task items. A ticked item is shown in a
+  // collapsed "Done" section after its list, in the file's own order; an
+  // unticked one is shown among the open items, also in the file's order.
+  // This is display only: nothing here moves a line of the document, and
+  // a write-back changes one marker on its own line.
+  const TIDY_KEY = "vellum-tasks-tidy";
+  const DONE_OPEN_KEY = "vellum-done-open:" + source;
+  const LOCAL_TICKS_KEY = "vellum-local-ticks:" + source;
+  const LEAVE_MS = 220;
+
+  function setupChecklists() {
+    const none = { local: false, place: function () {}, remember: function () {} };
+    if (!article) return none;
+    const local = chrome.getAttribute("data-tasks") === "local";
+    const own = new Map(); // task <li> -> its checkbox
+    const lists = new Map(); // <ul>/<ol> -> its task items
+    article.querySelectorAll("li.task-list-item").forEach(function (li) {
+      const box = li.querySelector(":scope > input[type=checkbox][data-task-index], :scope > p:first-child > input[type=checkbox][data-task-index]");
+      if (!box || !li.parentElement) return;
+      own.set(li, box);
+      if (!lists.has(li.parentElement)) lists.set(li.parentElement, []);
+      lists.get(li.parentElement).push(li);
+    });
+    if (own.size === 0) return none;
+
+    // Ticks held in this browser, by the item's text.
+    const keyOf = new Map();
+    const seen = new Map();
+    own.forEach(function (box, li) {
+      const clone = li.cloneNode(true);
+      clone.querySelectorAll("ul, ol, details").forEach(function (n) { n.remove(); });
+      const text = clone.textContent.replace(/\s+/g, " ").trim().slice(0, 200);
+      const n = (seen.get(text) || 0) + 1;
+      seen.set(text, n);
+      keyOf.set(li, text + "#" + n);
+    });
+    function readJSON(store, key, fallback) {
+      try {
+        const v = JSON.parse(store.getItem(key) || "");
+        return v && typeof v === "object" ? v : fallback;
+      } catch (e) {
+        return fallback;
+      }
+    }
+    function writeJSON(store, key, value) {
+      try {
+        store.setItem(key, JSON.stringify(value));
+      } catch (e) {}
+    }
+    const localTicks = local ? readJSON(localStore, LOCAL_TICKS_KEY, {}) : {};
+    if (local) {
+      own.forEach(function (box, li) {
+        const k = keyOf.get(li);
+        if (Object.prototype.hasOwnProperty.call(localTicks, k)) box.checked = localTicks[k] === 1;
+      });
+    }
+    function remember(box) {
+      let li = box.closest("li");
+      if (!li || !keyOf.has(li)) return;
+      const k = keyOf.get(li);
+      if (box.checked === box.defaultChecked) delete localTicks[k];
+      else localTicks[k] = box.checked ? 1 : 0;
+      writeJSON(localStore, LOCAL_TICKS_KEY, localTicks);
+    }
+
+    let tidy = true;
+    try {
+      tidy = localStore.getItem(TIDY_KEY) !== "0";
+    } catch (e) {}
+    const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    // One group per list: the file order of every item in it, the Done
+    // section after it, and the items in each place.
+    const groups = [];
+    const groupOf = new Map();
+    const orderOf = new Map();
+    const openGroups = new Set(readJSON(sessionStore, DONE_OPEN_KEY, []));
+    lists.forEach(function (items, list) {
+      let n = 0;
+      Array.prototype.forEach.call(list.children, function (c) {
+        orderOf.set(c, n++);
+      });
+      const det = document.createElement("details");
+      det.className = "vellum-done";
+      const sum = document.createElement("summary");
+      det.appendChild(sum);
+      const held = document.createElement("ul");
+      held.className = "vellum-done-list";
+      det.appendChild(held);
+      list.after(det);
+      const g = { index: groups.length, list: list, det: det, sum: sum, held: held, items: items, total: items.length };
+      groups.push(g);
+      items.forEach(function (li) { groupOf.set(li, g); });
+      if (openGroups.has(g.index)) det.open = true;
+      det.addEventListener("toggle", function () {
+        if (det.open) openGroups.add(g.index);
+        else openGroups.delete(g.index);
+        writeJSON(sessionStore, DONE_OPEN_KEY, Array.from(openGroups).sort());
+      });
+      sum.addEventListener("click", function (ev) {
+        if (!held.firstElementChild) ev.preventDefault();
+      });
+    });
+
+    function summarise(g) {
+      const done = g.held.children.length;
+      g.sum.textContent = done === 0 ? "0 of " + g.total + " done" : "Done (" + done + " of " + g.total + ")";
+      g.det.classList.toggle("is-empty", done === 0);
+      g.det.classList.toggle("is-complete", done === g.total);
+      if (done === 0) g.det.open = false;
+      g.det.hidden = !tidy;
+      g.list.hidden = tidy && !g.list.querySelector(":scope > li");
+    }
+
+    // Puts li where its box says, in file order among its neighbours.
+    function file(g, li, intoDone) {
+      const target = intoDone ? g.held : g.list;
+      const mine = orderOf.get(li);
+      let before = null;
+      for (let c = target.firstElementChild; c; c = c.nextElementSibling) {
+        if (orderOf.get(c) > mine) { before = c; break; }
+      }
+      target.insertBefore(li, before);
+      summarise(g);
+    }
+
+    const timers = new Map();
+    function bump(g) {
+      g.sum.classList.remove("is-bumped");
+      void g.sum.offsetWidth;
+      g.sum.classList.add("is-bumped");
+    }
+    // The box is the state; this moves the item to match it, once the
+    // short exit animation has played.
+    function place(box, animate) {
+      const li = box.closest("li");
+      const g = li && groupOf.get(li);
+      if (!g) return;
+      const want = () => tidy && box.checked;
+      const stale = timers.get(li);
+      if (stale) {
+        window.clearTimeout(stale);
+        timers.delete(li);
+        li.classList.remove("vellum-task-leaving");
+        li.style.maxHeight = "";
+      }
+      if (want() === (li.parentElement === g.held)) {
+        summarise(g);
+        return;
+      }
+      function move() {
+        timers.delete(li);
+        li.classList.remove("vellum-task-leaving");
+        li.style.maxHeight = "";
+        const into = want();
+        if (into === (li.parentElement === g.held)) return;
+        file(g, li, into);
+        if (into) bump(g);
+        else if (animate && !reduceMotion) {
+          li.classList.add("vellum-task-entering");
+          window.setTimeout(function () { li.classList.remove("vellum-task-entering"); }, 400);
+        }
+      }
+      const visible = li.parentElement === g.list || g.det.open;
+      if (!animate || reduceMotion || !visible) {
+        move();
+        return;
+      }
+      // Only an item the reader can see leaves with an animation.
+      li.style.maxHeight = li.offsetHeight + "px";
+      void li.offsetHeight;
+      li.classList.add("vellum-task-leaving");
+      timers.set(li, window.setTimeout(move, LEAVE_MS));
+    }
+
+    own.forEach(function (box) {
+      if (tidy && box.checked) {
+        const li = box.closest("li");
+        file(groupOf.get(li), li, true);
+      }
+    });
+    groups.forEach(summarise);
+
+    // One line saying what ticks do on this page, and the switch for the
+    // grouping.
+    const note = document.createElement("div");
+    note.className = "vellum-tasks-note";
+    const what = document.createElement("span");
+    what.textContent = local
+      ? "Ticks stay in this browser. This reader cannot change the file."
+      : "Ticks are saved to the file.";
+    const sw = document.createElement("button");
+    sw.type = "button";
+    sw.className = "vellum-tasks-switch";
+    sw.setAttribute("aria-pressed", String(tidy));
+    sw.textContent = "Done items last";
+    sw.title = "Show ticked items in a Done section after each list";
+    sw.addEventListener("click", function () {
+      tidy = !tidy;
+      sw.setAttribute("aria-pressed", String(tidy));
+      try {
+        localStore.setItem(TIDY_KEY, tidy ? "1" : "0");
+      } catch (e) {}
+      own.forEach(function (box) { place(box, false); });
+      groups.forEach(summarise);
+    });
+    note.appendChild(what);
+    note.appendChild(sw);
+    article.insertBefore(note, article.firstChild);
+
+    return { local: local, place: place, remember: remember };
+  }
+
   function taskConsent() {
     try {
       if (localStore.getItem(TASK_CONSENT_PERM) === "1") return "always";
@@ -1068,7 +1290,12 @@
       "&line=" + encodeURIComponent(String(line)) +
       "&checked=" + (wasChecked ? "1" : "0") +
       "&stamp=" + encodeURIComponent(taskStamp);
-    return fetch(u, { method: "POST" }).then(function (resp) {
+    const headers = {};
+    // A remote reader page that may write names itself with a token for
+    // this document; the server refuses a toggle without it.
+    const token = chrome.getAttribute("data-task-token");
+    if (token) headers["X-Vellum-CSRF"] = token;
+    return fetch(u, { method: "POST", headers: headers }).then(function (resp) {
       return resp.text().then(function (text) {
         if (!resp.ok) {
           throw new Error(errorText(text, resp.statusText));
@@ -1091,6 +1318,9 @@
     }
     pending.count++;
     toggleInFlight++;
+    // The item moves at once, as if the write had landed; the end of the
+    // chain puts it where the file's real state says.
+    checklists.place(input, true);
     toggleChain = toggleChain
       .then(function () {
         return postTaskToggle(index, line, wasChecked);
@@ -1108,6 +1338,7 @@
         if (pending.count === 0) {
           input.checked = pending.checked;
           pendingToggles.delete(input);
+          checklists.place(input, true);
         }
         toggleInFlight--;
         settleToggles();
@@ -1120,7 +1351,7 @@
     if (toggleInFlight > 0 || watchedDuringToggle === null) return;
     const seen = watchedDuringToggle;
     watchedDuringToggle = null;
-    if (seen !== loadStamp && !editorIsOpen()) reloadView();
+    if (seen !== loadStamp && !ownStamps.has(seen) && !editorIsOpen()) reloadView();
   }
 
   function watchURL() {
@@ -1206,7 +1437,7 @@
           editorNoticeStamp(stamp);
           return;
         }
-        if (stamp === loadStamp) return;
+        if (stamp === loadStamp || ownStamps.has(stamp)) return;
         if (toggleInFlight > 0) {
           watchedDuringToggle = stamp;
           return;
@@ -2611,6 +2842,9 @@
     if (article) article.addEventListener("load", holdAnchor, true);
   }
 
+  // Before anything measures the page: ticked items start in their
+  // group's Done section.
+  const checklists = setupChecklists();
   buildTOC();
   fillTOC();
   trackTitle();
@@ -2626,19 +2860,20 @@
   } catch (e) {}
   startWatch();
 
-  // A remote reader page (data-readonly) cannot change the file: its task
-  // checkboxes show their state and do not toggle.
-  if (article && chrome.hasAttribute("data-readonly")) {
-    article.querySelectorAll("input[type=checkbox][data-task-index]").forEach(function (box) {
-      box.disabled = true;
-    });
-  } else if (article) {
+  if (article) {
     // Only the checkbox itself toggles. Label text stays selectable and
     // does not synthesize a click onto the input.
     article.addEventListener("change", function (ev) {
       const t = ev.target;
       if (!(t instanceof HTMLInputElement) || t.type !== "checkbox") return;
       if (!t.hasAttribute("data-task-index")) return;
+      if (checklists.local) {
+        // This page cannot write the file (the remote reader without
+        // write-back): the tick is kept in this browser.
+        checklists.remember(t);
+        checklists.place(t, true);
+        return;
+      }
       if (!taskConsent()) {
         pendingTask = { input: t, checked: t.checked };
         showConsent();

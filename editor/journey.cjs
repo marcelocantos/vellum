@@ -287,6 +287,11 @@ async function waitFor(fn, msg, ms = 5000) {
     }, "server health");
 
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    // This journey maps a selection across a ticked and an open task of one
+    // list. With the checklist grouping on, the ticked one sits in a
+    // collapsed Done section, which a selection cannot span; the grouping
+    // has its own journey (make test-checklist).
+    await context.addInitScript(() => localStorage.setItem("vellum-tasks-tidy", "0"));
     const page = await context.newPage();
     // Fail a stuck step quickly rather than after Playwright's 30s.
     page.setDefaultTimeout(10000);

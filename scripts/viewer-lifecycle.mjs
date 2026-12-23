@@ -30,6 +30,7 @@
 // | watch/stamp-reloads | watch | a new stamp reloads the page |
 // | watch/same-stamp-no-reload | watch | the current stamp does not reload |
 // | watch/stamp-during-toggle | watch | a stamp during a task toggle does not reload until the toggle settles |
+// | watch/own-earlier-write-stamp | watch | after two quick toggles, the watch reporting the first toggle's file state does not reload; a stranger's stamp does |
 // | watch/stamp-while-editor-open | watch | a stamp while the editor is open does not reload the page |
 // | watch/delete-grace-1999 | watch | a delete does not show the deleted dialog at 1999ms |
 // | watch/delete-grace-2000 | watch | the deleted dialog shows at 2000ms |
@@ -794,6 +795,30 @@ const rows = [
       http(post, 200, "ok\nstamp s1/9");
       await settle(page);
       assert.equal(page.nav.reloads, 1, "did not reload after the toggle settled");
+    },
+  },
+  {
+    name: "watch/own-earlier-write-stamp",
+    consent: true,
+    async run(page) {
+      const input = page.document.querySelector("[data-task-index]");
+      input.checked = true;
+      emit(page, input, "change");
+      await settle(page);
+      http(page.fetches.filter((item) => item.method === "POST").at(-1), 200, "ok\nstamp a/1");
+      await settle(page);
+      input.checked = false;
+      emit(page, input, "change");
+      await settle(page);
+      http(page.fetches.filter((item) => item.method === "POST").at(-1), 200, "ok\nstamp b/2");
+      await settle(page);
+      // The watch is only now reporting the first write.
+      page.sockets[0].onmessage({ data: "stamp a" });
+      await settle(page);
+      assert.equal(page.nav.reloads, 0, "reloaded for the page's own earlier write");
+      page.sockets[0].onmessage({ data: "stamp stranger" });
+      await settle(page);
+      assert.equal(page.nav.reloads, 1, "did not reload for someone else's edit");
     },
   },
   {
