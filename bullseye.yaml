@@ -519,7 +519,7 @@ targets:
     status: achieved
     value: 0.0
     cost: 0.0
-    attestation: '`cv gate` green on b303a29 (cv job 2998), squashed to master. TestRemote_* covers allow-list refusals (outside, `..`, symlink out, dot-named), read-only routes, Host/Origin rule, config refusals incl. symlinks to home or /, and zero outbound fetches with a policy that admits no other source. Live check over https://baby-colossus.tail8a2b5f.ts.net:18749 at Fold width: ideas doc renders light and dark, `~/.ssh` path 403, svg-fit 404, strict CSP. T3 plugin probe carries href to the reader; T3 web and mobile follow it on a declined non-local tap (traced in t3code source, not tapped on a device). Independent Grok security review: merge after the two fixes, both landed in b303a29.'
+    attestation: '`cv gate` green on b303a29 (cv job 2998), squashed to master. TestRemote_* covers allow-list refusals (outside, `..`, symlink out, dot-named), read-only routes, Host/Origin rule, config refusals incl. symlinks to home or /, and zero outbound fetches with a policy that admits no other source. Live check over https://mac.example.ts.net:18749 at Fold width: ideas doc renders light and dark, `~/.ssh` path 403, svg-fit 404, strict CSP. T3 plugin probe carries href to the reader; T3 web and mobile follow it on a declined non-local tap (traced in t3code source, not tapped on a device). Independent Grok security review: merge after the two fixes, both landed in b303a29.'
     acceptance:
     - With `viewer.remote` configured, `<url>/view?path=<abs .md>` renders the document at phone width, light and dark, with links between documents and images working
     - Paths outside the configured folders, symlinks out of them, `..` escapes and dot-named components below a folder are refused (403/404); only GET/HEAD; only the published Host or loopback
@@ -529,7 +529,7 @@ targets:
     context: |-
       The owner reads agents' Markdown links on the Pixel Fold; T3 opened them as raw text and the T3 plugin's card never showed on touch (2026-12-13).
 
-      Achieved 2026-12-13: `cv gate` green on b303a29 (cv job 2998), squashed to master. TestRemote_* covers allow-list refusals (outside, `..`, symlink out, dot-named), read-only routes, Host/Origin rule, config refusals incl. symlinks to home or /, and zero outbound fetches with a policy that admits no other source. Live check over https://baby-colossus.tail8a2b5f.ts.net:18749 at Fold width: ideas doc renders light and dark, `~/.ssh` path 403, svg-fit 404, strict CSP. T3 plugin probe carries href to the reader; T3 web and mobile follow it on a declined non-local tap (traced in t3code source, not tapped on a device). Independent Grok security review: merge after the two fixes, both landed in b303a29.
+      Achieved 2026-12-13: `cv gate` green on b303a29 (cv job 2998), squashed to master. TestRemote_* covers allow-list refusals (outside, `..`, symlink out, dot-named), read-only routes, Host/Origin rule, config refusals incl. symlinks to home or /, and zero outbound fetches with a policy that admits no other source. Live check over https://mac.example.ts.net:18749 at Fold width: ideas doc renders light and dark, `~/.ssh` path 403, svg-fit 404, strict CSP. T3 plugin probe carries href to the reader; T3 web and mobile follow it on a declined non-local tap (traced in t3code source, not tapped on a device). Independent Grok security review: merge after the two fixes, both landed in b303a29.
     origin: manual
     discovered: 2026-12-13
     achieved: 2026-12-13
