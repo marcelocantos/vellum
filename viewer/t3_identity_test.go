@@ -56,9 +56,6 @@ func TestT3Identity_RefusesHostnames(t *testing.T) {
 }
 
 func TestT3Advertise_ManifestIsPrivateAndHoldsTheSecret(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX permissions")
-	}
 	data := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", data)
 	addr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 49152}
@@ -85,7 +82,8 @@ func TestT3Advertise_ManifestIsPrivateAndHoldsTheSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	// Windows has no POSIX permission bits to check.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("manifest mode %v, want 0600", info.Mode().Perm())
 	}
 	raw, _ := os.ReadFile(file)

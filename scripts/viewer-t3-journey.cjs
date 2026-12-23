@@ -80,6 +80,10 @@ function pluginPolicy(value) {
 }
 
 const gatewayLog = [];
+// What the gateway's grant covers upstream: the directory of the card's path
+// (T3's pluginCardDirectory), never the plugin's whole origin. Nothing is
+// granted until a link request names a card; /c/ is where the viewer puts one.
+let upstreamRoot = "/c/";
 // legacy is the gateway before 36fe4c0: no data: fonts, and a plugin's
 // policy header is ignored.
 function gatewayHeaders(root, legacy) {
@@ -101,7 +105,7 @@ function gatewayHeaders(root, legacy) {
 function hostPage(cardPath) {
   return `<!doctype html><meta charset="utf-8"><title>host</title>
 <style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%;display:block}</style>
-<iframe id="card" sandbox="allow-scripts allow-forms" src="${PREFIX}${token}${cardPath}"></iframe>
+<iframe id="card" sandbox="allow-scripts allow-forms" src="${PREFIX}${token}/${cardPath.slice(cardPath.lastIndexOf("/") + 1)}"></iframe>
 <script>
 window.bridgeLog = [];
 const frame = document.getElementById("card");
@@ -160,7 +164,7 @@ async function startGateway(t3Port, legacy) {
       if (tooBig) return finish(502, headers, "Plugin gateway unavailable");
       const forward = { accept: req.headers.accept || "*/*", "content-type": req.headers["content-type"] || "application/octet-stream" };
       if (!legacy) forward["x-t3-gateway-features"] = "plugin-policy";
-      const up = http.request(upstream + rawPath.slice((PREFIX + token).length) + search, { method: req.method, headers: forward }, (ur) => {
+      const up = http.request(upstream + upstreamRoot + rawPath.slice((PREFIX + token + "/").length) + search, { method: req.method, headers: forward }, (ur) => {
         if (ur.statusCode >= 300 && ur.statusCode < 400) {
           ur.resume();
           return finish(502, headers, "Plugin redirects are not supported");
@@ -194,7 +198,7 @@ async function startGateway(t3Port, legacy) {
     if (!pluginRelativePath(rawPath) || !rawPath.startsWith(PREFIX + token + "/")) return socket.destroy();
     const up = net.connect(t3Port, "127.0.0.1", () => {
       up.write(
-        `GET ${rawPath.slice((PREFIX + token).length)}${search} HTTP/1.1\r\n` +
+        `GET ${upstreamRoot + rawPath.slice((PREFIX + token + "/").length)}${search} HTTP/1.1\r\n` +
           `Host: 127.0.0.1:${t3Port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
           (legacy ? "" : "x-t3-gateway-features: plugin-policy\r\n") +
           `Sec-WebSocket-Key: ${req.headers["sec-websocket-key"]}\r\nSec-WebSocket-Version: 13\r\n\r\n`
@@ -321,6 +325,22 @@ const png = Buffer.concat([
     if (fs.existsSync(manifest)) {
       const m = JSON.parse(fs.readFileSync(manifest, "utf8"));
       check(m.connection.baseUrl === upstream + "/t3", "discovery file names " + m.connection.baseUrl);
+      // The file holds a secret only its owner can read, and the viewer proves
+      // it knows it: on the probe and on the socket's first frame, bound to
+      // the baseUrl the file names (T3's proof v2).
+      check((fs.statSync(manifest).mode & 0o077) === 0, "the discovery file is readable by others");
+      check(typeof m.secret === "string" && m.secret.length >= 32, "the discovery file has no secret");
+      const proof = (context, nonce) =>
+        require("node:crypto")
+          .createHmac("sha256", m.secret)
+          .update(`t3code-plugin-proof-v2\n${context}\n${m.id}\n${m.connection.baseUrl}\n${nonce}`)
+          .digest("hex");
+      const probeNonce = "00112233445566778899aabbccddeeff";
+      const probed = await (await fetch(m.connection.baseUrl, { headers: { accept: "application/json", "x-t3-nonce": probeNonce } })).json();
+      check(probed.proof === proof("probe", probeNonce), "the probe's proof is " + probed.proof);
+      const helloNonce = "ffeeddccbbaa99887766554433221100";
+      const ack = await pluginRequest(t3Port, { type: "hello", protocol: 1, nonce: helloNonce });
+      check(ack.type === "hello-ack" && ack.proof === proof("ws", helloNonce), "hello answer: " + JSON.stringify(ack));
     }
     gw = await startGateway(t3Port, false);
     legacyGw = await startGateway(t3Port, true);
@@ -331,16 +351,20 @@ const png = Buffer.concat([
 
     // Nothing is served before T3 relays the user's link.
     const docToken = Buffer.from(doc).toString("base64url");
-    check((await fetch(root + "d/" + docToken)).status === 403, "the document is served before any link request");
+    check((await fetch(root + docToken)).status === 403, "the document is served before any link request");
     // A click from another machine is declined, which is T3's cue to ask
     // for the card. (A click at this machine opens a browser here, so the
     // journey does not send one; the Go tests cover it.)
     const click = await pluginRequest(t3Port, { type: "activate", requestId: "r0", scope: "link", linkId: "markdown", url: doc, client: { local: false } });
     check(click.ok === true && click.activate && click.activate.handled === false, "activate from elsewhere: " + JSON.stringify(click));
-    check((await fetch(root + "d/" + docToken)).status === 403, "an activate request made the T3 listener serve the document");
+    check((await fetch(root + docToken)).status === 403, "an activate request made the T3 listener serve the document");
     const answer = await pluginRequest(t3Port, { type: "surface", requestId: "r1", scope: "link", linkId: "markdown", url: doc });
     check(answer.ok === true && answer.web && pluginRelativePath(answer.web.path), "link request: " + JSON.stringify(answer));
     const cardPath = answer.web.path;
+    // The grant covers the card's directory; the viewer keeps the card and
+    // everything it loads in that one directory.
+    upstreamRoot = cardPath.slice(0, cardPath.lastIndexOf("/") + 1);
+    check(upstreamRoot === "/c/", "the card's directory is " + upstreamRoot);
 
     for (const [name, opts] of [["chromium", { channel: "chrome" }], ["firefox", {}]]) {
       fs.writeFileSync(doc, markdown);
@@ -482,10 +506,10 @@ const png = Buffer.concat([
         await page.waitForTimeout(500);
 
         // A link to another document opens it in the card.
-        f = await waitFrame(() => Boolean(document.querySelector('.vellum-article a[href^="../d/"]')));
+        f = await waitFrame(() => Boolean(document.querySelector('.vellum-article a[href^="./L"]')));
         await f.locator('.vellum-article a:has-text("the other note")').click();
         f = await waitFrame(() => document.querySelector(".vellum-article h1") && document.querySelector(".vellum-article h1").textContent === "Other note");
-        check(f.url().startsWith(root + "d/") && f.url().endsWith("#part"), `${name}: the linked document's URL is ${f.url()}`);
+        check(f.url().startsWith(root + "L") && f.url().endsWith("#part"), `${name}: the linked document's URL is ${f.url()}`);
 
         // The frame navigated to the SVG file gets the file, and under
         // the plugin's policy nothing in it runs.
