@@ -169,7 +169,7 @@ func TestT3_ProbeDeclaresMarkdownLinks(t *testing.T) {
 func TestT3_LinkRequestOpensTheDocument(t *testing.T) {
 	f := newT3Fixture(t)
 	token := t3Token(f.doc)
-	if resp, _ := f.get(t, t3DocPrefix+token); resp.StatusCode != http.StatusForbidden {
+	if resp, _ := f.get(t, t3CardPrefix+token); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("before any link request: status %d, want 403", resp.StatusCode)
 	}
 
@@ -179,8 +179,8 @@ func TestT3_LinkRequestOpensTheDocument(t *testing.T) {
 		t.Fatalf("answer %v", answers[0])
 	}
 	path, _ := web["path"].(string)
-	if path != t3DocPrefix+token || !gatewaySafe(path) {
-		t.Fatalf("card path %q: want %q, and one T3's gateway relays", path, t3DocPrefix+token)
+	if path != t3CardPrefix+token || !gatewaySafe(path) {
+		t.Fatalf("card path %q: want %q, and one T3's gateway relays", path, t3CardPrefix+token)
 	}
 	if h, _ := web["height"].(float64); h < 80 || h > 800 {
 		t.Fatalf("card height %v: T3 allows 80 to 800", web["height"])
@@ -192,13 +192,13 @@ func TestT3_LinkRequestOpensTheDocument(t *testing.T) {
 	}
 	for _, want := range []string{
 		`data-embedded`,
-		`data-api="../_vellum/"`,
-		`data-docs="../d/"`,
-		`data-editor="../_vellum/editor/`,
-		`href="../_vellum/favicon.svg"`,
-		`href="../_vellum/katex/`,
-		`href="../d/` + t3Token(f.other) + `#part"`,
-		`src="../f/` + t3Token(f.png) + `"`,
+		`data-api="./_vellum/"`,
+		`data-docs="./"`,
+		`data-editor="./_vellum/editor/`,
+		`href="./_vellum/favicon.svg"`,
+		`href="./_vellum/katex/`,
+		`href="./` + t3Token(f.other) + `#part"`,
+		`src="./f/` + t3Token(f.png) + `"`,
 		`href="https://example.com/"`,
 	} {
 		if !strings.Contains(page, want) {
@@ -237,7 +237,7 @@ func TestT3_LinkRequestOpensTheDocument(t *testing.T) {
 		}
 	}
 
-	resp, body := f.get(t, t3FilePrefix+t3Token(f.png))
+	resp, body := f.get(t, t3CardPrefix+"f/"+t3Token(f.png))
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/png" || len(body) == 0 {
 		t.Errorf("image: status %d, type %q, %d bytes", resp.StatusCode, resp.Header.Get("Content-Type"), len(body))
 	}
@@ -245,7 +245,7 @@ func TestT3_LinkRequestOpensTheDocument(t *testing.T) {
 	if got := resp.Header.Get(t3PolicyHeader); !strings.Contains(got, "default-src 'none'") || !strings.Contains(got, "sandbox") {
 		t.Errorf("image %s = %q, want an inert policy", t3PolicyHeader, got)
 	}
-	if resp, _ := f.get(t, "/d/"+t3Token(f.other)); resp.StatusCode != http.StatusOK {
+	if resp, _ := f.get(t, t3CardPrefix+t3Token(f.other)); resp.StatusCode != http.StatusOK {
 		t.Errorf("linked document: status %d", resp.StatusCode)
 	}
 }
@@ -257,8 +257,8 @@ func TestT3_NoRequestGrantsAFolder(t *testing.T) {
 	f := newT3Fixture(t)
 	q := "?path=" + url.QueryEscape(f.doc)
 	for _, path := range []string{
-		t3DocPrefix + t3Token(f.doc),
-		t3FilePrefix + t3Token(f.png),
+		t3CardPrefix + t3Token(f.doc),
+		t3CardPrefix + "f/" + t3Token(f.png),
 		ChromeEditPath + q,
 		ChromeFragmentPath + q + "&id=0000000000000000",
 		pathURL(f.doc),
@@ -312,7 +312,7 @@ func TestT3_FilesABrowserWouldRunAreHeldBack(t *testing.T) {
 	f := newT3Fixture(t)
 	f.ask(t, linkRequest("r1", f.doc))
 	getWith := func(name, features string) (*http.Response, string) {
-		req, _ := http.NewRequest(http.MethodGet, f.ts.URL+t3FilePrefix+t3Token(filepath.Join(f.dir, name)), nil)
+		req, _ := http.NewRequest(http.MethodGet, f.ts.URL+t3CardPrefix+"f/"+t3Token(filepath.Join(f.dir, name)), nil)
 		if features != "" {
 			req.Header.Set(t3FeaturesHeader, features)
 		}
@@ -472,7 +472,7 @@ func TestT3Token_RoundTripsAndIsGatewaySafe(t *testing.T) {
 	}
 	for _, p := range paths {
 		token := t3Token(p)
-		if !gatewaySafe(t3DocPrefix + token) {
+		if !gatewaySafe(t3CardPrefix + token) {
 			t.Errorf("token for %q is not a path T3's gateway relays: %s", p, token)
 		}
 		back, err := t3TokenPath(token)
@@ -491,7 +491,11 @@ func TestT3Advertise_WritesAndRemovesItsOwnFile(t *testing.T) {
 	data := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", data)
 	addr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 49152}
-	remove, err := t3Advertise(addr)
+	ident, err := t3IdentityFor(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove, err := t3Advertise(ident, addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +527,7 @@ func TestT3Advertise_WritesAndRemovesItsOwnFile(t *testing.T) {
 	}
 
 	// A file another viewer wrote under the same name is not ours to remove.
-	remove, err = t3Advertise(addr)
+	remove, err = t3Advertise(ident, addr)
 	if err != nil {
 		t.Fatal(err)
 	}

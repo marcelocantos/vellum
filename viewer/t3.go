@@ -72,15 +72,23 @@ const (
 	// T3PluginPath is the plugin endpoint on the T3 listener: a plain GET
 	// is T3's probe, a WebSocket upgrade is its protocol connection.
 	T3PluginPath = "/t3"
-	// t3DocPrefix serves a document: /d/<token>, where the token is
-	// t3Token of its path.
+	// t3DocPrefix and t3FilePrefix are the handlers' own routes. A
+	// listener reaches them through the card directory (t3CardPrefix):
+	// /c/<token> is /d/<token> and /c/f/<token> is /f/<token>.
+	// t3DocPrefix serves a document, where the token is t3Token of its
+	// path.
 	t3DocPrefix = "/d/"
 	// t3FilePrefix serves a raster image a document shows: /f/<token>.
 	t3FilePrefix = "/f/"
-	// t3Root is the listener's root as seen from a document page. Every
-	// URL an embedded page uses is relative, because the page's own URL is
-	// the gateway's.
-	t3Root = "../"
+	// t3CardPrefix is the one directory a link card and everything it
+	// loads live in: the card is /c/<token>, its images /c/f/<token> and
+	// the viewer's own routes /c/_vellum/. T3's gateway grants a card's
+	// directory and nothing beside it, so no page may reach outside it.
+	t3CardPrefix = "/c/"
+	// t3Root is the card directory as seen from a document page, which
+	// lives in it. Every URL an embedded page uses is relative, because
+	// the page's own URL is the gateway's.
+	t3Root = "./"
 
 	t3Protocol = 1
 	// t3LinkID names the one link pattern: Markdown file links.
@@ -180,6 +188,49 @@ func DefaultT3Addr(viewAddr string) string {
 	return net.JoinHostPort(host, strconv.Itoa(n+t3PortOffset))
 }
 
+// embeddedRoute maps a request path to the route that serves it. Everything
+// an embedded page uses lives in the card directory (t3CardPrefix), and is
+// routed to the handlers' own paths: a document /c/<token> to /d/<token>,
+// /c/f/<token> to /f/<token>, and /c/_vellum/... to /_vellum/.... A document
+// token is base64url of a path beginning with "/", so it always starts with
+// "L" and cannot be mistaken for "f" or "_vellum". Paths outside the card
+// directory are unchanged; ok is false for a card-directory path that names
+// nothing.
+func embeddedRoute(path string) (route string, ok bool) {
+	rest, inCard := strings.CutPrefix(path, t3CardPrefix)
+	if !inCard {
+		return path, true
+	}
+	switch {
+	case rest == "":
+		return "", false
+	case strings.HasPrefix(rest, "f/") || strings.HasPrefix(rest, strings.TrimPrefix(ChromePrefix, "/")):
+		return "/" + rest, true
+	case strings.Contains(rest, "/"):
+		return "", false
+	}
+	return t3DocPrefix + rest, true
+}
+
+// routedInCardDirectory wraps next so that it sees the handlers' own paths
+// for requests in the card directory (see embeddedRoute).
+func routedInCardDirectory(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route, ok := embeddedRoute(r.URL.Path)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if route != r.URL.Path {
+			routed := r.Clone(r.Context())
+			routed.URL.Path = route
+			routed.URL.RawPath = ""
+			r = routed
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // T3Handler returns the HTTP handler for the T3 listener.
 func (s *Server) T3Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -203,7 +254,7 @@ func (s *Server) T3Handler() http.Handler {
 		ChromeTaskTogglePath: true,
 		ChromeEditPath:       true,
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return routedInCardDirectory(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// T3's gateway connects from this machine and forwards neither
 		// Origin nor fetch metadata, so it passes as a local client. A
 		// browser page that reaches this port directly is held to the
@@ -217,7 +268,7 @@ func (s *Server) T3Handler() http.Handler {
 		w.Header().Set(cspHeader, lockdownCSP)
 		w.Header().Set(t3PolicyHeader, t3InertPolicy)
 		mux.ServeHTTP(w, r)
-	})
+	}))
 }
 
 // t3Probe is the answer to T3's probe, and what the discovery file says.
@@ -227,6 +278,9 @@ type t3Probe struct {
 	Name     string   `json:"name"`
 	Scopes   []string `json:"scopes,omitempty"`
 	Links    []t3Link `json:"links,omitempty"`
+	// Proof shows the probe came from the process that wrote the
+	// discovery file; present only when T3 sent a nonce.
+	Proof string `json:"proof,omitempty"`
 }
 
 type t3Link struct {
@@ -264,15 +318,26 @@ func (s *Server) handleT3Plugin(w http.ResponseWriter, r *http.Request) {
 		s.serveT3Socket(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(t3Probe{
+	probe := t3Probe{
 		Protocol: t3Protocol,
 		ID:       T3PluginID,
 		Name:     T3PluginName,
 		Scopes:   []string{"links"},
 		Links:    []t3Link{s.t3MarkdownLink()},
-	})
+	}
+	if nonce := r.Header.Get(t3NonceHeader); nonce != "" {
+		switch {
+		case s.t3Identity == nil:
+			s.t3Logf("T3 Code probe asked for proof, but this viewer advertised no identity")
+		case !usableT3Nonce(nonce):
+			s.t3Logf("T3 Code probe has an unusable %s; answering without proof", t3NonceHeader)
+		default:
+			probe.Proof = s.t3Identity.proof(t3ProofProbe, nonce)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(probe)
 }
 
 // t3Frame is one frame from T3. Fields a frame type does not use are
@@ -281,6 +346,8 @@ type t3Frame struct {
 	Type           string `json:"type"`
 	RequestID      string `json:"requestId"`
 	SubscriptionID string `json:"subscriptionId"`
+	Protocol       int    `json:"protocol"`
+	Nonce          string `json:"nonce"`
 	Scope          string `json:"scope"`
 	LinkID         string `json:"linkId"`
 	URL            string `json:"url"`
@@ -326,7 +393,7 @@ func (s *Server) serveT3Socket(w http.ResponseWriter, r *http.Request) {
 	defer conn.CloseNow()
 	conn.SetReadLimit(t3FrameLimit)
 	ctx := r.Context()
-	for {
+	for first := true; ; first = false {
 		typ, data, err := conn.Read(ctx)
 		if err != nil {
 			return
@@ -340,6 +407,15 @@ func (s *Server) serveT3Socket(w http.ResponseWriter, r *http.Request) {
 		}
 		var reply any
 		switch {
+		case first && frame.Type == "hello":
+			// T3 challenges first, before anything else, when the
+			// discovery file has a secret.
+			ack, ok := s.t3HelloAck(&frame)
+			if !ok {
+				_ = conn.Close(websocket.StatusPolicyViolation, "invalid hello")
+				return
+			}
+			reply = ack
 		case frame.Type == "surface" && frame.RequestID != "":
 			reply = s.t3LinkCard(&frame)
 		case frame.Type == "activate" && frame.RequestID != "":
@@ -360,6 +436,26 @@ func (s *Server) serveT3Socket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+type t3HelloAck struct {
+	Type  string `json:"type"`
+	Proof string `json:"proof"`
+}
+
+// t3HelloAck answers T3's identity challenge, or says why it cannot.
+func (s *Server) t3HelloAck(frame *t3Frame) (t3HelloAck, bool) {
+	switch {
+	case s.t3Identity == nil:
+		s.t3Logf("T3 Code sent a hello, but this viewer advertised no identity; closing")
+	case frame.Protocol != t3Protocol:
+		s.t3Logf("T3 Code hello has protocol %d, not %d; closing", frame.Protocol, t3Protocol)
+	case !usableT3Nonce(frame.Nonce):
+		s.t3Logf("T3 Code hello has a missing or oversized nonce; closing")
+	default:
+		return t3HelloAck{Type: "hello-ack", Proof: s.t3Identity.proof(t3ProofSocket, frame.Nonce)}, true
+	}
+	return t3HelloAck{}, false
 }
 
 // t3LinkPath is the Markdown file a link request names, or the reason it
@@ -425,7 +521,7 @@ func (s *Server) t3LinkCard(frame *t3Frame) t3Result {
 		return res
 	}
 	res.OK = true
-	res.Web = &t3WebCard{Path: t3DocPrefix + t3Token(abs), Height: t3CardHeight}
+	res.Web = &t3WebCard{Path: t3CardPrefix + t3Token(abs), Height: t3CardHeight}
 	return res
 }
 
@@ -519,7 +615,7 @@ func embedLocalRefs(page, sourcePath string) string {
 		if !isMarkdownPath(abs) {
 			return `data-vellum-local=` + q + q
 		}
-		href := t3Root + strings.TrimPrefix(t3DocPrefix, "/") + t3Token(abs)
+		href := t3Root + t3Token(abs)
 		if frag != "" {
 			href += "#" + frag
 		}
@@ -587,6 +683,9 @@ type t3Manifest struct {
 	ID         string       `json:"id"`
 	Name       string       `json:"name"`
 	Connection t3Connection `json:"connection"`
+	// Secret lets T3 verify the plugin; the file is readable by its
+	// owner only.
+	Secret string `json:"secret,omitempty"`
 }
 
 type t3Connection struct {
@@ -611,7 +710,7 @@ func t3PluginDir() (string, error) {
 // returns a function that removes it, if it still holds what was written.
 // Each running viewer has its own file, named with its port, so a dev and
 // a release viewer never share one.
-func t3Advertise(ln net.Addr) (remove func(), err error) {
+func t3Advertise(ident *t3Identity, ln net.Addr) (remove func(), err error) {
 	ta, ok := ln.(*net.TCPAddr)
 	if !ok {
 		return nil, errors.New("not a TCP listener")
@@ -631,8 +730,9 @@ func t3Advertise(ln net.Addr) (remove func(), err error) {
 		Name:     T3PluginName,
 		Connection: t3Connection{
 			Kind:    "server",
-			BaseURL: "http://" + net.JoinHostPort("127.0.0.1", port) + T3PluginPath,
+			BaseURL: ident.baseURL,
 		},
+		Secret: ident.secret,
 	}, "", "  ")
 	if err != nil {
 		return nil, err
@@ -644,6 +744,11 @@ func t3Advertise(ln net.Addr) (remove func(), err error) {
 	// never read.
 	tmp := filepath.Join(dir, "."+name+".tmp")
 	if err := os.WriteFile(tmp, body, 0o600); err != nil {
+		return nil, err
+	}
+	// A leftover temp file from a crash may have wider permissions.
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(tmp)
 		return nil, err
 	}
 	if err := os.Rename(tmp, path); err != nil {
@@ -676,10 +781,18 @@ func (s *Server) serveT3(ctx context.Context) {
 		report("T3 Code plugin off: " + err.Error())
 		return
 	}
-	remove, err := t3Advertise(ln.Addr())
+	remove := func() {}
+	ident, err := t3IdentityFor(ln.Addr())
+	if err == nil {
+		s.t3Identity = ident
+		remove, err = t3Advertise(ident, ln.Addr())
+		if err != nil {
+			s.t3Identity = nil
+			remove = func() {}
+		}
+	}
 	if err != nil {
 		report("T3 Code plugin not advertised: " + err.Error())
-		remove = func() {}
 	}
 	srv := &http.Server{Handler: s.T3Handler(), ReadHeaderTimeout: readHeaderTimeout}
 	go func() {

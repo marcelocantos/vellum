@@ -293,8 +293,8 @@ func TestRemoteTaskToggle_OnlyTheToggleRouteWrites(t *testing.T) {
 	q := "?path=" + url.QueryEscape(md)
 	for _, c := range []struct{ method, path string }{
 		{http.MethodPost, RemoteViewPath + q},
-		{http.MethodPost, t3DocPrefix + t3Token(md)},
-		{http.MethodPost, t3FilePrefix + t3Token(filepath.Join(f.root, "pic.png"))},
+		{http.MethodPost, t3CardPrefix + t3Token(md)},
+		{http.MethodPost, t3CardPrefix + "f/" + t3Token(filepath.Join(f.root, "pic.png"))},
 		{http.MethodPost, ChromeEditPath + q},
 		{http.MethodPut, ChromeEditPath + q},
 		{http.MethodPost, ChromeWatchPath + q},

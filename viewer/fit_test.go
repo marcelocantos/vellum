@@ -199,11 +199,11 @@ func TestServer_PageFitsSVGFigures(t *testing.T) {
 
 	embedded := httptest.NewServer(s.T3Handler())
 	t.Cleanup(embedded.Close)
-	status, _, page = getText(t, embedded.URL+t3DocPrefix+t3Token(md))
+	status, _, page = getText(t, embedded.URL+t3CardPrefix+t3Token(md))
 	if status != http.StatusOK {
 		t.Fatalf("embedded status %d", status)
 	}
-	want := `src="../f/` + t3Token(filepath.Join(dir, "small.svg")) + `" alt="drawing" style="` + fitSampleStyle + `"`
+	want := `src="./f/` + t3Token(filepath.Join(dir, "small.svg")) + `" alt="drawing" style="` + fitSampleStyle + `"`
 	if !strings.Contains(page, want) {
 		t.Fatalf("embedded page lacks the sized figure %s:\n%s", want, page)
 	}

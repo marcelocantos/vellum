@@ -343,7 +343,7 @@ func chromeOpen(page *chromePage) string {
 		attrs += ` data-stamp="` + html.EscapeString(page.Stamp) + `"`
 	}
 	if page.Embedded {
-		attrs += ` data-embedded data-api="` + page.apiRoot() + `" data-docs="` + t3Root + strings.TrimPrefix(t3DocPrefix, "/") + `"`
+		attrs += ` data-embedded data-api="` + page.apiRoot() + `" data-docs="` + t3Root + `"`
 	}
 	fm := hint.FileManager()
 	actions := ""

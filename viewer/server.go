@@ -54,6 +54,9 @@ type Server struct {
 	// shows documents inside its own window (see t3.go). ListenAndServe
 	// runs it beside the view listener and advertises it to T3.
 	T3Addr string
+	// t3Identity is what the T3 listener proves to T3: set when the
+	// listener starts, nil when nothing is advertised.
+	t3Identity *t3Identity
 	// Remote, when non-nil, runs the read-only remote reader beside the
 	// view listener (see remote.go).
 	Remote *RemoteReader

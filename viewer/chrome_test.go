@@ -196,7 +196,7 @@ func TestEmbedLocalRefs_DoesNotCloseComment(t *testing.T) {
 		}
 	}
 	bleed := `<!-- href=" --> <a href="other.md">o</a>`
-	if got := embedLocalRefs(bleed, "/docs/note.md"); !strings.Contains(got, `href="../d/`) {
+	if got := embedLocalRefs(bleed, "/docs/note.md"); !strings.Contains(got, `href="./`) {
 		t.Fatalf("comment quote bled into real link:\n%s", got)
 	}
 }

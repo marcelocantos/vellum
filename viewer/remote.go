@@ -51,8 +51,8 @@ import (
 //     (remoteDocumentCSP). A remote image becomes a button the reader
 //     taps to open it deliberately (remoteImagePlaceholders).
 //
-// Pages use the embedded page format (t3.go): a document is /d/<token>,
-// an image /f/<token>, and every URL in a page is relative, so the page
+// Pages use the embedded page format (t3.go): a document is /c/<token>,
+// an image /c/f/<token>, and every URL in a page is relative, so the page
 // works under whatever origin the proxy gives it.
 
 // DefaultRemoteAddr is the remote reader's loopback address when the
@@ -202,7 +202,7 @@ func (s *Server) RemoteHandler(origin, host string) http.Handler {
 	mux.HandleFunc(ChromeFragmentPath, s.handleFragment)
 	mux.HandleFunc(ChromeFaviconPath, s.handleFavicon)
 	mux.Handle(ChromeKaTeXPrefix, http.StripPrefix(ChromeKaTeXPrefix, http.FileServerFS(embed.KaTeX())))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return routedInCardDirectory(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		toggle := s.taskWriteback && r.Method == http.MethodPost && r.URL.Path == ChromeTaskTogglePath
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !toggle {
 			http.Error(w, "this reader is read-only", http.StatusMethodNotAllowed)
@@ -228,7 +228,7 @@ func (s *Server) RemoteHandler(origin, host string) http.Handler {
 		w.Header().Set("X-DNS-Prefetch-Control", "off")
 		w.Header().Set(cspHeader, lockdownCSP)
 		mux.ServeHTTP(w, r)
-	})
+	}))
 }
 
 // requestHostName splits r.Host into its name and port. The port is ""
@@ -449,7 +449,7 @@ func (s *Server) handleRemoteView(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden: "+filepath.Base(abs)+" is outside the folders this reader serves", http.StatusForbidden)
 		return
 	}
-	target := strings.TrimPrefix(t3DocPrefix, "/") + t3Token(abs)
+	target := strings.TrimPrefix(t3CardPrefix, "/") + t3Token(abs)
 	if frag := r.URL.Query().Get("fragment"); frag != "" {
 		target += "#" + url.PathEscape(frag)
 	}

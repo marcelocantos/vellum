@@ -185,7 +185,7 @@ func TestRasterFigure_ScaleCacheAndCap(t *testing.T) {
 	// The embedded page asks with the rewritten src and reuses the stamp.
 	embedded := httptest.NewServer(s.T3Handler())
 	t.Cleanup(embedded.Close)
-	tokenSrc := "../f/" + t3Token(small)
+	tokenSrc := "./f/" + t3Token(small)
 	u := embedded.URL + ChromeSVGFitPath + "?path=" + url.QueryEscape(md) + "&src=" + url.QueryEscape(tokenSrc)
 	resp, err := http.Get(u)
 	if err != nil {

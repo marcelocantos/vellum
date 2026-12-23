@@ -112,13 +112,13 @@ func TestRemote_ViewRendersReadOnlyWithRelativeLinks(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("view: status %d: %s", resp.StatusCode, body)
 	}
-	if want := "/d/" + t3Token(f.doc); resp.Request.URL.Path != want {
+	if want := "/c/" + t3Token(f.doc); resp.Request.URL.Path != want {
 		t.Fatalf("redirected to %s, want %s", resp.Request.URL.Path, want)
 	}
 	for _, want := range []string{
 		`data-readonly`,
-		`href="../d/` + t3Token(filepath.Join(f.root, "other.md")) + `#part"`,
-		`../f/` + t3Token(filepath.Join(f.root, "pic.png")),
+		`href="./` + t3Token(filepath.Join(f.root, "other.md")) + `#part"`,
+		`./f/` + t3Token(filepath.Join(f.root, "pic.png")),
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %s", want)
@@ -129,7 +129,7 @@ func TestRemote_ViewRendersReadOnlyWithRelativeLinks(t *testing.T) {
 			t.Errorf("read-only page has %s", refused)
 		}
 	}
-	resp, _ = f.do(t, http.MethodGet, "/f/"+t3Token(filepath.Join(f.root, "pic.png")), nil)
+	resp, _ = f.do(t, http.MethodGet, "/c/f/"+t3Token(filepath.Join(f.root, "pic.png")), nil)
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/png" {
 		t.Fatalf("image: status %d type %q", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
@@ -147,14 +147,14 @@ func TestRemote_RefusesEverythingOutsideTheFolders(t *testing.T) {
 		if resp.StatusCode != http.StatusForbidden {
 			t.Errorf("%s: /view status %d, want 403: %.80s", name, resp.StatusCode, body)
 		}
-		resp, body = f.do(t, http.MethodGet, "/d/"+t3Token(p), nil)
+		resp, body = f.do(t, http.MethodGet, "/c/"+t3Token(p), nil)
 		if resp.StatusCode == http.StatusOK || strings.Contains(body, "private") || strings.Contains(body, "hidden") {
 			t.Errorf("%s: /d/ status %d served it", name, resp.StatusCode)
 		}
 	}
 	for name, path := range map[string]string{
-		"image outside": "/f/" + t3Token(filepath.Join(filepath.Dir(f.outside), "id.png")),
-		"not an image":  "/f/" + t3Token(filepath.Join(f.root, "table.csv")),
+		"image outside": "/c/f/" + t3Token(filepath.Join(filepath.Dir(f.outside), "id.png")),
+		"not an image":  "/c/f/" + t3Token(filepath.Join(f.root, "table.csv")),
 		"not markdown":  viewQuery(filepath.Join(f.root, "table.csv")),
 		"relative":      RemoteViewPath + "?path=work/ideas.md",
 	} {
@@ -166,7 +166,7 @@ func TestRemote_RefusesEverythingOutsideTheFolders(t *testing.T) {
 
 func TestRemote_OnlyReadsAndOnlyForItsHost(t *testing.T) {
 	f := newRemoteFixture(t)
-	page := "/d/" + t3Token(f.doc)
+	page := "/c/" + t3Token(f.doc)
 	if resp, _ := f.do(t, http.MethodPost, page, nil); resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("POST: status %d", resp.StatusCode)
 	}
@@ -263,7 +263,7 @@ func TestRemote_NoRequestOnADocumentsBehalf(t *testing.T) {
 	if err := os.WriteFile(doc, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	resp, page := f.do(t, http.MethodGet, "/d/"+t3Token(doc), nil)
+	resp, page := f.do(t, http.MethodGet, "/c/"+t3Token(doc), nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("page: status %d", resp.StatusCode)
 	}
