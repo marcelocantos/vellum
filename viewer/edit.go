@@ -133,6 +133,11 @@ func (s *Server) handleEdit(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 
 	if r.Method == http.MethodGet {
+		// The name is not the file: a link named x.md that points at x.txt
+		// is not opened for editing, since saving it would be refused.
+		if servedStatus(w, r, s.checkMarkdownTarget(absPath)) {
+			return
+		}
 		// The stamp is the open file's, taken before the read: a write in
 		// between shows up as a conflict on save, never as a lost update.
 		data, info, err := s.readServed(absPath)

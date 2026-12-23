@@ -511,8 +511,16 @@ func TestWrites_RefuseALinkNamedMarkdownThatPointsElsewhere(t *testing.T) {
 		t.Errorf("toggle through alias.md -> notes.txt: %d %s", status, body)
 	}
 	editURL := ts + ChromeEditPath + "?path=" + url.QueryEscape(alias)
-	got, _ := doEdit(t, http.MethodGet, editURL, "", "", nil)
-	resp, body := doEdit(t, http.MethodPut, editURL, got.Header.Get(StampHeader), "# overwritten\n", nil)
+	// The editor does not open the link at all; a save carrying the
+	// target's real stamp is refused too.
+	if got, body := doEdit(t, http.MethodGet, editURL, "", "", nil); got.StatusCode != http.StatusBadRequest {
+		t.Errorf("editor open through alias.md -> notes.txt: %d %s", got.StatusCode, body)
+	}
+	info, err := os.Stat(notes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, body := doEdit(t, http.MethodPut, editURL, sourceStamp(info), "# overwritten\n", nil)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("editor save through alias.md -> notes.txt: %d %s", resp.StatusCode, body)
 	}

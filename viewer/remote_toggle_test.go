@@ -409,6 +409,87 @@ func TestRemoteTaskToggle_LogsTheTailnetUser(t *testing.T) {
 	}
 }
 
+// A request-derived value with a newline in it must not forge a log line:
+// every request below, accepted or refused, leaves exactly one line, and
+// no line is the forged one.
+func TestRemoteTaskToggle_LogLinesCannotBeForged(t *testing.T) {
+	f := newRemoteFixtureWith(t, true)
+	var mu sync.Mutex
+	var lines []string
+	f.remote.Log = func(msg string) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, msg)
+	}
+	const forged = "FORGED remote task toggle line 1 from attacker: status 200"
+	md := filepath.Join(f.root, "list.md")
+	stamp, token, tasks, _ := f.remotePage(t, md)
+
+	// The line parameter, on a request that passes every front check.
+	q := "?path=" + url.QueryEscape(md) + "&index=0&line=" + url.QueryEscape("3\n"+forged) +
+		"&checked=0&" + StampParam + "=" + url.QueryEscape(stamp)
+	resp, _ := f.do(t, http.MethodPost, ChromeTaskTogglePath+q, func(r *http.Request) {
+		r.Header.Set("Origin", testRemoteURL)
+		r.Header.Set(secFetchSiteHeader, secFetchSiteSameOrigin)
+		r.Header.Set(ChromeCSRFHeader, token)
+		r.Host = "mac.example.ts.net:18749"
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("forged line: %d", resp.StatusCode)
+	}
+	// The path parameter, quoted with the same rule.
+	forgedPath := filepath.Join(f.root, "x\n"+forged+".md")
+	f.toggle(t, forgedPath, stamp, f.remote.csrfToken(forgedPath), tasks[0], nil)
+	// A refusal at the front door: a foreign Origin that tries to close its quotes.
+	f.toggle(t, md, stamp, token, tasks[0], func(r *http.Request) {
+		r.Header.Set("Origin", "https://evil.example\" "+forged)
+		r.Host = "evil.example"
+	})
+	// A login header with a control character (Go refuses a raw newline
+	// in a header value).
+	f.toggle(t, md, stamp, "0000", tasks[0], func(r *http.Request) { r.Header.Set(tailscaleLoginHeader, "a\tb\\n"+forged) })
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(lines) == 0 {
+		t.Fatal("nothing was logged: the test proves nothing")
+	}
+	for _, l := range lines {
+		if strings.ContainsAny(l, "\r\n") {
+			t.Errorf("log entry spans lines: %q", l)
+		}
+		if strings.HasPrefix(l, "FORGED") {
+			t.Errorf("a forged line stands alone: %q", l)
+		}
+	}
+}
+
+// Toggle POSTs turned away at the front door are logged, but a flood of
+// them is limited to one line a second.
+func TestRemoteTaskToggle_FrontDoorRefusalsAreLoggedAndRateLimited(t *testing.T) {
+	f := newRemoteFixtureWith(t, true)
+	var mu sync.Mutex
+	var lines []string
+	f.remote.Log = func(msg string) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, msg)
+	}
+	md := filepath.Join(f.root, "list.md")
+	stamp, token, tasks, _ := f.remotePage(t, md)
+	for i := 0; i < 5; i++ {
+		status, _ := f.toggle(t, md, stamp, token, tasks[0], func(r *http.Request) { r.Host = "evil.example" })
+		if status != http.StatusForbidden {
+			t.Fatalf("wrong host: %d", status)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(lines) != 1 || !strings.Contains(lines[0], "refused") || !strings.Contains(lines[0], `"evil.example"`) {
+		t.Errorf("5 refused toggles logged %d lines: %q", len(lines), lines)
+	}
+}
+
 func TestRemoteRequestAllowed_PublishedHostAndPort(t *testing.T) {
 	cases := []struct {
 		name, published, host, origin string

@@ -68,6 +68,9 @@ type Server struct {
 	// csrfKey signs the token each remote page carries for its task
 	// toggles. It lives as long as the process.
 	csrfKey []byte
+	// refusedToggleLogAt is when a refused toggle was last logged
+	// (UnixNano), to rate-limit those lines.
+	refusedToggleLogAt atomic.Int64
 	// Log, when non-nil, receives one-line notes about the T3 listener.
 	Log func(msg string)
 	// OpenURL, when non-nil, replaces the OS open for a link T3 says was

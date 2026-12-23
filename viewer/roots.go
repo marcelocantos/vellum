@@ -363,11 +363,11 @@ var errNotMarkdown = errors.New("the file this path resolves to is not a Markdow
 // goes through writeServedIf, which asks it, so no route can write a
 // file because of what its requested name looks like.
 func (s *Server) checkMarkdownTarget(p string) error {
-	dir, rel, err := s.confine(p)
+	_, rel, err := s.confine(p)
 	if err != nil {
 		return err
 	}
-	if !isMarkdownPath(filepath.Join(dir, rel)) {
+	if !isMarkdownPath(rel) {
 		return errNotMarkdown
 	}
 	return nil
@@ -377,13 +377,16 @@ func (s *Server) checkMarkdownTarget(p string) error {
 // the target, after preparing the temporary file. Only a Markdown file
 // (as resolved, see errNotMarkdown) is written.
 func (s *Server) writeServedIf(p string, data []byte, check func() error) (os.FileInfo, error) {
-	if err := s.checkMarkdownTarget(p); err != nil {
+	// One resolution serves both the Markdown check and the write below.
+	// rel is the resolved path, so its extension is the target's.
+	dir, rel, err := s.confine(p)
+	if err != nil {
 		return nil, err
 	}
+	if !isMarkdownPath(rel) {
+		return nil, errNotMarkdown
+	}
 	if s.WriteFile != nil {
-		if err := s.checkServed(p); err != nil {
-			return nil, err
-		}
 		if check != nil {
 			if err := check(); err != nil {
 				return nil, err
@@ -393,10 +396,6 @@ func (s *Server) writeServedIf(p string, data []byte, check func() error) (os.Fi
 			return nil, err
 		}
 		return s.statServed(p)
-	}
-	dir, rel, err := s.confine(p)
-	if err != nil {
-		return nil, err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {

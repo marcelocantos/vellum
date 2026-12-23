@@ -19,7 +19,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/marcelocantos/vellum/convert"
 	"github.com/marcelocantos/vellum/embed"
@@ -207,6 +209,9 @@ func (s *Server) RemoteHandler(origin, host string) http.Handler {
 			return
 		}
 		if !remoteRequestAllowed(r, origin, host) {
+			if toggle {
+				s.logRefusedToggle(r)
+			}
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -345,7 +350,7 @@ func (s *Server) remoteTaskToggle(w http.ResponseWriter, r *http.Request, origin
 	}
 	rec := &statusRecorder{ResponseWriter: w}
 	s.handleTaskToggle(rec, r)
-	s.logf("remote task toggle %s line %s from %s: status %d", abs, r.URL.Query().Get("line"), remotePeer(r), rec.status())
+	s.logf("remote task toggle %q line %s from %s: status %d", abs, quoteForLog(r.URL.Query().Get("line")), remotePeer(r), rec.status())
 }
 
 // tailscaleLoginHeader names the tailnet user `tailscale serve` says made a
@@ -389,9 +394,43 @@ func (r *statusRecorder) status() int {
 	return r.code
 }
 
+// logLineMax bounds a request-derived value in the log.
+const logLineMax = 64
+
+// quoteForLog quotes a request-derived string for the log: control
+// characters (a forged newline) come out escaped, and a long value is cut.
+func quoteForLog(v string) string {
+	if len(v) > logLineMax {
+		v = v[:logLineMax] + "..."
+	}
+	return strconv.Quote(v)
+}
+
+// refusedToggleLogEvery is the least gap between logged refusals at the
+// front door, so a flood of forged requests cannot flood the log.
+const refusedToggleLogEvery = time.Second
+
+// logRefusedToggle logs a toggle POST turned away before the toggle
+// handler saw it (wrong Host, Origin or fetch metadata), at most once per
+// refusedToggleLogEvery.
+func (s *Server) logRefusedToggle(r *http.Request) {
+	now := time.Now().UnixNano()
+	last := s.refusedToggleLogAt.Load()
+	if now-last < int64(refusedToggleLogEvery) || !s.refusedToggleLogAt.CompareAndSwap(last, now) {
+		return
+	}
+	s.logf("remote task toggle refused: request not allowed for this reader (host %s, origin %s, %s)",
+		quoteForLog(r.Host), quoteForLog(strings.Join(r.Header.Values("Origin"), ",")), remotePeer(r))
+}
+
+// logf logs one line. Whatever the arguments hold, the message is a
+// single line: a raw newline in it is escaped, so no request can forge
+// a second log line.
 func (s *Server) logf(format string, args ...any) {
 	if s.Log != nil {
-		s.Log(fmt.Sprintf(format, args...))
+		msg := fmt.Sprintf(format, args...)
+		msg = strings.NewReplacer("\r", `\r`, "\n", `\n`).Replace(msg)
+		s.Log(msg)
 	}
 }
 

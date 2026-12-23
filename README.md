@@ -365,13 +365,18 @@ for a tailnet you would trust with read access to the served folders (and
 never publish the reader with Funnel). Each write is logged with the
 `Tailscale-User-Login` that `tailscale serve` names for the request, when
 there is one, beside the file and line; the address in the log is always the
-local proxy's.
+local proxy's. That header is only as good as whoever sets it: a request
+made on the Mac itself, straight to the local listener, can claim any
+login, so the log names a tailnet user, it does not prove one.
 
 A write goes only to a file that is Markdown after its links are followed:
 a link named `x.md` that points at `x.txt` is refused. A tick the page keeps
 in the browser (write-back off) belongs to the list as it stood: once any
 item in that list is reworded, added or removed, the list starts again from
 the file.
+Browser-held ticks now carry a hash of the list's item texts; the upgrade
+that added it discards the ticks a browser held before, once, so a page
+opened before the upgrade shows its lists as the file has them.
 
 Served folders are remembered (the newest 64) so open tabs survive a
 restart of the server. The same process hosts
