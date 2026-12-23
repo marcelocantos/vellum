@@ -87,6 +87,10 @@ func (s *Server) handleTaskToggle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not a markdown path", http.StatusBadRequest)
 		return
 	}
+	// The name is not the file: a link named x.md may point at x.txt.
+	if servedStatus(w, r, s.checkMarkdownTarget(absPath)) {
+		return
+	}
 	q := r.URL.Query()
 	index, errIndex := strconv.Atoi(strings.TrimSpace(q.Get("index")))
 	line, errLine := strconv.Atoi(strings.TrimSpace(q.Get("line")))

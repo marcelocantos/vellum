@@ -18,7 +18,7 @@
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
 const { freePort, isolatedEnv } = require("./journey-home.cjs");
 const pw = require(path.join(__dirname, "..", "editor", "node_modules", "playwright"));
 
@@ -121,8 +121,9 @@ async function until(page, want, label, ms = 5000) {
   const end = Date.now() + ms;
   let last;
   for (;;) {
-    last = await groups(page);
-    if (want(last)) return last;
+    // A page that is reloading has no document to read yet.
+    last = await groups(page).catch((e) => (/context was destroyed|navigation/i.test(e.message) ? [] : Promise.reject(e)));
+    if (last.length && want(last)) return last;
     if (Date.now() > end) {
       failures.push(label + ": " + JSON.stringify(last));
       return last;
@@ -243,6 +244,36 @@ async function writeBackJourney(browser, name, reader) {
   );
   check(verdict[0] === 403 && verdict[1] === 403, label + ": outside the roots answered " + JSON.stringify(verdict));
   check(fs.readFileSync(reader.secret, "utf8") === "# Outside\n\n- [ ] not yours\n", label + ": the file outside the roots changed");
+
+  // A stamp is a modification time and a size. After the watch has caught
+  // up with this page's own writes, an edit that arrives carrying the
+  // stamp of an earlier write of its own is someone else's (a restore, a
+  // tool that keeps times) and must reload the page, not be mistaken for
+  // it. Two ticks give two stamps; the third state has the first's time.
+  const mine = await ctx.newPage();
+  await open(mine, reader.url);
+  const mtime = () => fs.statSync(reader.doc, { bigint: true }).mtimeNs;
+  const startedAt = mtime();
+  await box(mine, "item-4").check();
+  let firstWrite = mtime();
+  for (let i = 0; i < 100 && firstWrite === startedAt; i++) {
+    await sleep(50);
+    firstWrite = mtime();
+  }
+  check(firstWrite !== startedAt, label + ": the tick did not reach the file");
+  // The ticked item sits in the closed Done section; open it to untick.
+  await until(mine, (x) => x[0].done.includes("item-4"), label + ": item 4 did not move to Done");
+  const summary = mine.locator("details.vellum-done > summary").first();
+  if (!(await mine.locator("details.vellum-done").first().evaluate((d) => d.open))) await summary.click();
+  await box(mine, "item-4").uncheck();
+  await sleep(800); // the watch reports the later stamp; the earlier one is forgotten
+  const current = fs.readFileSync(reader.doc, "utf8");
+  const restored = current.replace("- [x] item-3", "- [ ] item-3");
+  check(restored !== current && restored.length === current.length, label + ": the fixture has no item 3 to restore");
+  fs.writeFileSync(reader.doc, restored);
+  execFileSync("python3", ["-I", "-c", "import os,sys; n=int(sys.argv[2]); os.utime(sys.argv[1], ns=(n, n))", reader.doc, firstWrite.toString()]);
+  await until(mine, (x) => x[0].open.includes("item-3"), label + ": an edit with an earlier own write's stamp was taken for our own and did not reload the page");
+  await mine.close();
   await ctx.close();
 }
 
@@ -280,6 +311,29 @@ async function localJourney(browser, name, reader) {
   check(fs.readFileSync(reader.doc, "utf8") === original, label + ": the file was changed by a local tick");
   check(posts.length === 0, label + ": the page sent " + JSON.stringify(posts));
   await noSideways(page, label);
+
+  // Ticks kept in the browser belong to the list as it was ticked. Once an
+  // item in it is reworded the list starts again from the file; the old
+  // ticks do not come back if the text does.
+  fs.writeFileSync(reader.doc, original.replace("item-4 fourth", "item-4 fourth, reworded"));
+  await page.reload();
+  await page.waitForSelector(".vellum-article details.vellum-done");
+  g = await groups(page);
+  check(
+    eq(g[0].open, ["item-1", "item-2", "item-3", "item-4"]) && eq(g[0].done, ["item-5"]),
+    label + ": ticks made against another version of the list showed on the reworded one: " + JSON.stringify(g[0]),
+  );
+  fs.writeFileSync(reader.doc, original);
+  await page.reload();
+  await page.waitForSelector(".vellum-article details.vellum-done");
+  g = await groups(page);
+  check(
+    eq(g[0].open, ["item-1", "item-2", "item-3", "item-4"]) && eq(g[0].done, ["item-5"]),
+    label + ": ticks for a list that had changed came back with its old text: " + JSON.stringify(g[0]),
+  );
+  await box(page, "item-3").check();
+  await box(page, "item-1").check();
+  await until(page, (x) => eq(x[0].done, ["item-1", "item-3", "item-5"]), label + ": ticking after the list came back");
 
   // The switch turns the grouping off: everything back in file order.
   await page.locator(".vellum-tasks-switch").click();

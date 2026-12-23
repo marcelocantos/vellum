@@ -355,6 +355,24 @@ dot-named path), by atomic replace. The request must carry the page's own
 origin, same-origin fetch metadata and a per-page token. A stale page is
 refused with a visible message and a reload fixes it.
 
+**Write authority equals read authority.** Whoever can open a page on the
+remote reader can tick its items, and the reader is open to every device and
+person on your tailnet, so write-back means tailnet membership may change
+those files. The per-page token and origin checks stop another website
+driving your browser; they do not stop a peer on the tailnet, who can fetch
+a page, read its token, and send the same request. Turn write-back on only
+for a tailnet you would trust with read access to the served folders (and
+never publish the reader with Funnel). Each write is logged with the
+`Tailscale-User-Login` that `tailscale serve` names for the request, when
+there is one, beside the file and line; the address in the log is always the
+local proxy's.
+
+A write goes only to a file that is Markdown after its links are followed:
+a link named `x.md` that points at `x.txt` is refused. A tick the page keeps
+in the browser (write-back off) belongs to the list as it stood: once any
+item in that list is reworded, added or removed, the list starts again from
+the file.
+
 Served folders are remembered (the newest 64) so open tabs survive a
 restart of the server. The same process hosts
 streamable HTTP MCP at `/mcp`. The server binds loopback only (override

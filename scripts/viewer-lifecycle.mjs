@@ -209,7 +209,7 @@ function boot(opts = {}) {
 <div class="vellum-scroll" id="vellum-scroll" tabindex="0">
 <article class="vellum-article">
 <p data-source-line="1" data-source-end="1">alpha beta gamma</p>
-<input type="checkbox" data-task-index="0" data-task-line="2">
+<ul data-source-line="2" data-source-end="2"><li data-task-index="0" data-task-line="2" class="task-list-item"><input type="checkbox" data-task-index="0" data-task-line="2"> task</li></ul>
 <span class="vellum-deferred vellum-deferred-math" data-vellum-fragment="frag1">x^2</span>
 </article></div>
 <span id="vellum-status" hidden></span>
@@ -784,7 +784,7 @@ const rows = [
     name: "watch/stamp-during-toggle",
     consent: true,
     async run(page) {
-      const input = page.document.querySelector("[data-task-index]");
+      const input = page.document.querySelector("input[data-task-index]");
       input.checked = true;
       emit(page, input, "change");
       await settle(page);
@@ -801,7 +801,7 @@ const rows = [
     name: "watch/own-earlier-write-stamp",
     consent: true,
     async run(page) {
-      const input = page.document.querySelector("[data-task-index]");
+      const input = page.document.querySelector("input[data-task-index]");
       input.checked = true;
       emit(page, input, "change");
       await settle(page);
@@ -819,6 +819,58 @@ const rows = [
       page.sockets[0].onmessage({ data: "stamp stranger" });
       await settle(page);
       assert.equal(page.nav.reloads, 1, "did not reload for someone else's edit");
+    },
+  },
+  {
+    name: "task/foreign-checkbox-writes-nothing",
+    consent: true,
+    async run(page) {
+      // A checkbox the document's own HTML carries, with a task's
+      // attributes, is not a task vellum rendered: ticking it sends no write.
+      const article = page.document.querySelector("article");
+      const forged = page.document.createElement("input");
+      forged.type = "checkbox";
+      forged.setAttribute("data-task-index", "0");
+      forged.setAttribute("data-task-line", "2");
+      article.appendChild(forged);
+      forged.checked = true;
+      emit(page, forged, "change");
+      await settle(page);
+      assert.equal(page.fetches.filter((item) => item.method === "POST").length, 0, "a checkbox vellum did not render as a task sent a write");
+      // The real one still does.
+      const real = page.document.querySelector("li.task-list-item input");
+      real.checked = true;
+      emit(page, real, "change");
+      await settle(page);
+      assert.equal(page.fetches.filter((item) => item.method === "POST").length, 1, "the rendered task did not send its write");
+    },
+  },
+  {
+    name: "watch/own-stamps-forgotten-once-caught-up",
+    consent: true,
+    async run(page) {
+      const tick = async (checked, stamp) => {
+        const input = page.document.querySelector("input[data-task-index]");
+        input.checked = checked;
+        emit(page, input, "change");
+        await settle(page);
+        http(page.fetches.filter((item) => item.method === "POST").at(-1), 200, "ok\nstamp " + stamp);
+        await settle(page);
+      };
+      await tick(true, "a/1");
+      await tick(false, "b/2");
+      // The watch reports the page's own earlier write, then the latest:
+      // neither reloads, and the earlier stamp is forgotten once the
+      // latest has been seen.
+      page.sockets[0].onmessage({ data: "stamp a" });
+      await settle(page);
+      page.sockets[0].onmessage({ data: "stamp b" });
+      await settle(page);
+      assert.equal(page.nav.reloads, 0, "reloaded for the page's own writes");
+      // Someone restores the file to the first write's stamp: that is an edit.
+      page.sockets[0].onmessage({ data: "stamp a" });
+      await settle(page);
+      assert.equal(page.nav.reloads, 1, "an old stamp of our own, seen again after the watch caught up, was taken for our own write");
     },
   },
   {

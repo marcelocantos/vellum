@@ -118,7 +118,29 @@ func (rr *RemoteReader) validate() (origin, host string, err error) {
 			return "", "", fmt.Errorf("remote reader folder %q: must be a folder below the home folder or a filesystem root, not either itself", f)
 		}
 	}
-	return u.Scheme + "://" + u.Host, u.Hostname(), nil
+	return publishedOrigin(u), u.Hostname(), nil
+}
+
+// publishedOrigin is u's origin as a browser writes it in an Origin
+// header: the port is left out when it is the scheme's default, so a
+// configured https://host:443 matches the https://host a browser sends.
+func publishedOrigin(u *url.URL) string {
+	host := u.Hostname()
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]" // IPv6 literal
+	}
+	if port := u.Port(); port != "" && port != defaultPort(u.Scheme) {
+		host += ":" + port
+	}
+	return u.Scheme + "://" + host
+}
+
+// defaultPort is the port a URL of scheme uses when it names none.
+func defaultPort(scheme string) string {
+	if scheme == "https" {
+		return "443"
+	}
+	return "80"
 }
 
 // newRemoteServer is the Server the remote listener runs: the same
@@ -204,21 +226,60 @@ func (s *Server) RemoteHandler(origin, host string) http.Handler {
 	})
 }
 
-// remoteRequestAllowed: Host is the published host or loopback, checked
-// as written; a present Origin is the published origin or this loopback
-// address; and a cross-site request passes only as a top-level
-// navigation, as on the view listener.
-func remoteRequestAllowed(r *http.Request, origin, host string) bool {
-	h, _, err := net.SplitHostPort(r.Host)
+// requestHostName splits r.Host into its name and port. The port is ""
+// when the header names none.
+func requestHostName(r *http.Request) (name, port string) {
+	h, p, err := net.SplitHostPort(r.Host)
 	if err != nil {
-		h = strings.Trim(r.Host, "[]")
+		return strings.Trim(r.Host, "[]"), ""
 	}
-	loopback := strings.EqualFold(h, "localhost") || net.ParseIP(h).IsLoopback()
-	if !loopback && !strings.EqualFold(h, host) {
-		return false
+	return h, p
+}
+
+// loopbackHost reports whether name is this machine's own loopback name
+// or address, the only Host (besides the published one) the reader answers.
+func loopbackHost(name string) bool {
+	return strings.EqualFold(name, "localhost") || net.ParseIP(name).IsLoopback()
+}
+
+// hostPort is port, or u's scheme's default when port is empty.
+func hostPort(port string, u *url.URL) string {
+	if port == "" {
+		return defaultPort(u.Scheme)
+	}
+	return port
+}
+
+// remoteOriginAllowed: an Origin header is the published origin, or, on a
+// loopback Host only, this request's own origin (a check on this machine).
+// Every Origin check on the reader goes through here, so the loopback
+// condition is written once.
+func remoteOriginAllowed(r *http.Request, origin, o string) bool {
+	if strings.EqualFold(o, origin) {
+		return true
+	}
+	name, _ := requestHostName(r)
+	return loopbackHost(name) && strings.EqualFold(o, requestOrigin(r))
+}
+
+// remoteRequestAllowed: Host is the published host and port, or loopback
+// (any port: a check on this machine), checked as written; a present
+// Origin is allowed by remoteOriginAllowed; and a cross-site request
+// passes only as a top-level navigation, as on the view listener.
+func remoteRequestAllowed(r *http.Request, origin, host string) bool {
+	name, port := requestHostName(r)
+	if !loopbackHost(name) {
+		if !strings.EqualFold(name, host) {
+			return false
+		}
+		// The published port too: another port on the same name is not
+		// this reader's address. A browser leaves out a default port.
+		if u, err := url.Parse(origin); err != nil || hostPort(port, u) != hostPort(u.Port(), u) {
+			return false
+		}
 	}
 	for _, o := range r.Header.Values("Origin") {
-		if !strings.EqualFold(o, origin) && !(loopback && strings.EqualFold(o, requestOrigin(r))) {
+		if !remoteOriginAllowed(r, origin, o) {
 			return false
 		}
 	}
@@ -257,11 +318,11 @@ func (s *Server) csrfToken(abs string) string {
 // the page's token for this path, and nothing else is allowed through.
 func (s *Server) remoteTaskToggle(w http.ResponseWriter, r *http.Request, origin string) {
 	deny := func(reason string) {
-		s.logf("remote task toggle refused: %s (%s)", reason, r.RemoteAddr)
+		s.logf("remote task toggle refused: %s (%s)", reason, remotePeer(r))
 		http.Error(w, "forbidden: "+reason, http.StatusForbidden)
 	}
 	origins := r.Header.Values("Origin")
-	if len(origins) != 1 || !(strings.EqualFold(origins[0], origin) || strings.EqualFold(origins[0], requestOrigin(r))) {
+	if len(origins) != 1 || !remoteOriginAllowed(r, origin, origins[0]) {
 		deny("the request does not come from this reader's own page")
 		return
 	}
@@ -284,7 +345,21 @@ func (s *Server) remoteTaskToggle(w http.ResponseWriter, r *http.Request, origin
 	}
 	rec := &statusRecorder{ResponseWriter: w}
 	s.handleTaskToggle(rec, r)
-	s.logf("remote task toggle %s line %s from %s: status %d", abs, r.URL.Query().Get("line"), r.RemoteAddr, rec.status())
+	s.logf("remote task toggle %s line %s from %s: status %d", abs, r.URL.Query().Get("line"), remotePeer(r), rec.status())
+}
+
+// tailscaleLoginHeader names the tailnet user `tailscale serve` says made a
+// request. It is not proof: it is only as good as the proxy that sets it.
+const tailscaleLoginHeader = "Tailscale-User-Login"
+
+// remotePeer says who made a request, for the log. r.RemoteAddr is always
+// the loopback proxy, so the tailnet user the proxy names comes with it
+// when there is one. Quoted: the header is peer-influenced text.
+func remotePeer(r *http.Request) string {
+	if login := r.Header.Get(tailscaleLoginHeader); login != "" {
+		return fmt.Sprintf("tailnet user %q via %s", login, r.RemoteAddr)
+	}
+	return r.RemoteAddr
 }
 
 // statusRecorder remembers the status a handler answered with.

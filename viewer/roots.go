@@ -353,9 +353,33 @@ func (s *Server) writeServed(p string, data []byte) (os.FileInfo, error) {
 	return s.writeServedIf(p, data, nil)
 }
 
+// errNotMarkdown is a write refused because the file p resolves to is not
+// a Markdown file, whatever p's own name says: a symlink named alias.md
+// that points at notes.txt names notes.txt.
+var errNotMarkdown = errors.New("the file this path resolves to is not a Markdown file")
+
+// checkMarkdownTarget reports whether p, resolved through its symlinks,
+// is a Markdown file inside a served root. Every write the viewer makes
+// goes through writeServedIf, which asks it, so no route can write a
+// file because of what its requested name looks like.
+func (s *Server) checkMarkdownTarget(p string) error {
+	dir, rel, err := s.confine(p)
+	if err != nil {
+		return err
+	}
+	if !isMarkdownPath(filepath.Join(dir, rel)) {
+		return errNotMarkdown
+	}
+	return nil
+}
+
 // writeServedIf checks the caller's precondition just before replacing
-// the target, after preparing the temporary file.
+// the target, after preparing the temporary file. Only a Markdown file
+// (as resolved, see errNotMarkdown) is written.
 func (s *Server) writeServedIf(p string, data []byte, check func() error) (os.FileInfo, error) {
+	if err := s.checkMarkdownTarget(p); err != nil {
+		return nil, err
+	}
 	if s.WriteFile != nil {
 		if err := s.checkServed(p); err != nil {
 			return nil, err
@@ -435,7 +459,7 @@ func servedStatus(w http.ResponseWriter, r *http.Request, err error) bool {
 		http.Error(w, err.Error(), http.StatusForbidden)
 	case errors.Is(err, fs.ErrNotExist):
 		http.NotFound(w, r)
-	case errors.Is(err, errIsDirectory):
+	case errors.Is(err, errIsDirectory), errors.Is(err, errNotMarkdown):
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	default:
 		http.Error(w, err.Error(), http.StatusInternalServerError)

@@ -409,6 +409,17 @@
     ownStamps.add(loadStamp);
   }
 
+  // The watch has reported the stamp this page last wrote, and no write of
+  // ours is in flight: it has caught up, so it cannot report an earlier
+  // write of ours any more. Forget them. A stamp is only a modification
+  // time and a size, so an old one that comes round again is someone
+  // else's edit (a restore, or a tool that keeps times), not ours.
+  function watchCaughtUp() {
+    if (toggleInFlight > 0 || ownStamps.size <= 1) return;
+    ownStamps.clear();
+    ownStamps.add(loadStamp);
+  }
+
   // The server ends a write's answer, and a conflict's, with a line
   // "stamp <stamp>". It is read from the body, never from a response
   // header: a proxy between the page and the viewer may drop headers.
@@ -974,7 +985,7 @@
   const LEAVE_MS = 220;
 
   function setupChecklists() {
-    const none = { local: false, place: function () {}, remember: function () {} };
+    const none = { local: false, place: function () {}, remember: function () {}, owns: function () { return false; } };
     if (!article) return none;
     const local = chrome.getAttribute("data-tasks") === "local";
     const own = new Map(); // task <li> -> its checkbox
@@ -988,16 +999,40 @@
     });
     if (own.size === 0) return none;
 
-    // Ticks held in this browser, by the item's text.
+    // Ticks held in this browser, by the item's text within its list. The
+    // key also carries a hash of every item's text in that list, so a tick
+    // belongs to the list as it was when ticked: reword, add or remove an
+    // item and the list is a different one, and starts from the file again
+    // instead of showing ticks that were made against other text.
     const keyOf = new Map();
-    const seen = new Map();
-    own.forEach(function (box, li) {
+    const listIds = new Set();
+    const idCount = new Map();
+    function hashText(str) {
+      let h = 0x811c9dc5; // FNV-1a
+      for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+      }
+      return (h >>> 0).toString(36);
+    }
+    function itemText(li) {
       const clone = li.cloneNode(true);
       clone.querySelectorAll("ul, ol, details").forEach(function (n) { n.remove(); });
-      const text = clone.textContent.replace(/\s+/g, " ").trim().slice(0, 200);
-      const n = (seen.get(text) || 0) + 1;
-      seen.set(text, n);
-      keyOf.set(li, text + "#" + n);
+      return clone.textContent.replace(/\s+/g, " ").trim().slice(0, 200);
+    }
+    lists.forEach(function (items) {
+      const texts = items.map(itemText);
+      const base = hashText(texts.join("\n"));
+      const copy = (idCount.get(base) || 0) + 1; // two identical lists
+      idCount.set(base, copy);
+      const id = base + "." + copy;
+      listIds.add(id);
+      const seen = new Map();
+      items.forEach(function (li, i) {
+        const n = (seen.get(texts[i]) || 0) + 1;
+        seen.set(texts[i], n);
+        keyOf.set(li, id + ":" + texts[i] + "#" + n);
+      });
     });
     function readJSON(store, key, fallback) {
       try {
@@ -1014,6 +1049,16 @@
     }
     const localTicks = local ? readJSON(localStore, LOCAL_TICKS_KEY, {}) : {};
     if (local) {
+      // Ticks kept for a list that has changed since belong to no list on
+      // this page: drop them, so the store does not fill with them.
+      let stale = false;
+      Object.keys(localTicks).forEach(function (k) {
+        if (!listIds.has(k.slice(0, Math.max(k.indexOf(":"), 0)))) {
+          delete localTicks[k];
+          stale = true;
+        }
+      });
+      if (stale) writeJSON(localStore, LOCAL_TICKS_KEY, localTicks);
       own.forEach(function (box, li) {
         const k = keyOf.get(li);
         if (Object.prototype.hasOwnProperty.call(localTicks, k)) box.checked = localTicks[k] === 1;
@@ -1173,7 +1218,10 @@
     note.appendChild(sw);
     article.insertBefore(note, article.firstChild);
 
-    return { local: local, place: place, remember: remember };
+    // The checkboxes this renderer made and registered above; nothing else
+    // on the page is a task, whatever attributes it carries.
+    const boxes = new Set(own.values());
+    return { local: local, place: place, remember: remember, owns: function (box) { return boxes.has(box); } };
   }
 
   function taskConsent() {
@@ -1351,7 +1399,8 @@
     if (toggleInFlight > 0 || watchedDuringToggle === null) return;
     const seen = watchedDuringToggle;
     watchedDuringToggle = null;
-    if (seen !== loadStamp && !ownStamps.has(seen) && !editorIsOpen()) reloadView();
+    if (seen === loadStamp) watchCaughtUp();
+    else if (!ownStamps.has(seen) && !editorIsOpen()) reloadView();
   }
 
   function watchURL() {
@@ -1437,7 +1486,11 @@
           editorNoticeStamp(stamp);
           return;
         }
-        if (stamp === loadStamp || ownStamps.has(stamp)) return;
+        if (stamp === loadStamp) {
+          watchCaughtUp();
+          return;
+        }
+        if (ownStamps.has(stamp)) return;
         if (toggleInFlight > 0) {
           watchedDuringToggle = stamp;
           return;
@@ -2866,7 +2919,9 @@
     article.addEventListener("change", function (ev) {
       const t = ev.target;
       if (!(t instanceof HTMLInputElement) || t.type !== "checkbox") return;
-      if (!t.hasAttribute("data-task-index")) return;
+      // Only a checkbox vellum rendered as a task: one that merely carries
+      // data-task-index (a document's own HTML) is not a request to write.
+      if (!checklists.owns(t)) return;
       if (checklists.local) {
         // This page cannot write the file (the remote reader without
         // write-back): the tick is kept in this browser.

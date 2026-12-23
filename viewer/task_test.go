@@ -4,6 +4,7 @@
 package viewer
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -477,5 +478,69 @@ func TestWriteServed_ReportsItsOwnWrite(t *testing.T) {
 	bumpMtime(t, md)
 	if now, _ := os.Stat(md); sourceStamp(now) == sourceStamp(ours) {
 		t.Fatal("an outside write after ours carries our stamp")
+	}
+}
+
+// A path's name is not the file it writes. alias.md is a link to
+// notes.txt, so a toggle or an editor save through it would write a file
+// the Markdown rule exists to keep out; both are refused, on the view
+// listener as on the remote reader, and a link that does point at a
+// Markdown file still works.
+func TestWrites_RefuseALinkNamedMarkdownThatPointsElsewhere(t *testing.T) {
+	ts, md, s := taskServer(t, "# T\n\n- [ ] one\n")
+	dir := filepath.Dir(md)
+	notes := filepath.Join(dir, "notes.txt")
+	const text = "# Notes\n\n- [ ] not markdown\n"
+	if err := os.WriteFile(notes, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "alias.md")
+	good := filepath.Join(dir, "good.md")
+	if err := os.Symlink(notes, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(md, good); err != nil {
+		t.Fatal(err)
+	}
+
+	stamp, tasks := renderTasks(t, ts, alias)
+	if len(tasks) != 1 {
+		t.Fatalf("the page for the link has %d tasks", len(tasks))
+	}
+	if status, body := clickTask(t, ts, alias, stamp, tasks[0]); status != http.StatusBadRequest {
+		t.Errorf("toggle through alias.md -> notes.txt: %d %s", status, body)
+	}
+	editURL := ts + ChromeEditPath + "?path=" + url.QueryEscape(alias)
+	got, _ := doEdit(t, http.MethodGet, editURL, "", "", nil)
+	resp, body := doEdit(t, http.MethodPut, editURL, got.Header.Get(StampHeader), "# overwritten\n", nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("editor save through alias.md -> notes.txt: %d %s", resp.StatusCode, body)
+	}
+	if got := readFile(t, notes); got != text {
+		t.Errorf("notes.txt changed:\n%s", got)
+	}
+	// The funnel itself, for any caller.
+	if _, err := s.writeServed(alias, []byte("x")); !errors.Is(err, errNotMarkdown) {
+		t.Errorf("writeServed through the link: %v", err)
+	}
+
+	// A link to a Markdown file is a Markdown file.
+	stamp, tasks = renderTasks(t, ts, good)
+	if status, body := clickTask(t, ts, good, stamp, tasks[0]); status != http.StatusOK {
+		t.Errorf("toggle through good.md -> tasks.md: %d %s", status, body)
+	}
+	if got := readFile(t, md); got != "# T\n\n- [x] one\n" {
+		t.Errorf("tasks.md:\n%s", got)
+	}
+}
+
+// A document's own HTML cannot pass for a task: a checkbox it writes
+// itself comes through without the identity the page's script and the
+// toggle route act on.
+func TestTaskPage_ForeignCheckboxCarriesNoTaskIdentity(t *testing.T) {
+	ts, md, _ := taskServer(t, "- [ ] real\n\n<ul><li class=\"task-list-item\" data-task-index=\"7\" data-task-line=\"1\"><input type=\"checkbox\" data-task-index=\"7\" data-task-line=\"1\"> forged</li></ul>\n\n<input type=\"checkbox\" data-task-index=\"0\" data-task-line=\"1\">\n")
+	_, _, page := getText(t, ts+pathURL(md))
+	if n := strings.Count(articleOf(page), `data-task-index=`); n != 2 { // the real item and its box
+		t.Errorf("the page carries %d data-task-index attributes, want the real task's two:\n%s", n, articleOf(page))
 	}
 }
