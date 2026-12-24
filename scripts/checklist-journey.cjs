@@ -132,6 +132,22 @@ async function until(page, want, label, ms = 5000) {
   }
 }
 
+// Waits on a condition itself, never on a guess at how long it takes: a
+// loaded machine makes every fixed delay wrong, in one direction or the other.
+async function waitUntil(read, ok, label, ms = 30000) {
+  const end = Date.now() + ms;
+  let last;
+  for (;;) {
+    last = await read().catch((e) => (/context was destroyed|navigation/i.test(e.message) ? undefined : Promise.reject(e)));
+    if (last !== undefined && ok(last)) return last;
+    if (Date.now() > end) {
+      failures.push(label + ": " + JSON.stringify(last));
+      return last;
+    }
+    await sleep(50);
+  }
+}
+
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function box(page, label) {
@@ -209,13 +225,11 @@ async function triangleJourney(page, label) {
   if (!c.drawn) return;
   await page.mouse.click(c.x, c.y);
   await until(page, (x) => x[0].expanded, label + ": a tap on the triangle did not open the Done section");
-  await sleep(250); // the turn takes 0.12s
-  c = await triangle(page, 0);
+  c = await waitUntil(() => triangle(page, 0), (t) => t.points === "down", label + ": the open Done section's triangle does not point down");
   check(c.points === "down", label + ": the open Done section's triangle does not point down: " + JSON.stringify(c));
   await page.mouse.click(c.x, c.y);
   await until(page, (x) => !x[0].expanded, label + ": a tap on the triangle did not close the Done section");
-  await sleep(250);
-  c = await triangle(page, 0);
+  c = await waitUntil(() => triangle(page, 0), (t) => t.points === "right", label + ": the triangle did not turn back when the section closed");
   check(c.points === "right", label + ": the triangle did not turn back when the section closed: " + JSON.stringify(c));
 }
 
@@ -256,7 +270,8 @@ async function writeBackJourney(browser, name, reader) {
   check(g[0].summary === "Done (3 of 5)", label + ": count after unticking: " + g[0].summary);
 
   // The file: markers only. Lines never move.
-  await sleep(300);
+  const finalText = original.replace("- [ ] item-1", "- [x] item-1").replace("- [ ] item-3", "- [x] item-3");
+  await waitUntil(async () => fs.readFileSync(reader.doc, "utf8"), (text) => text === finalText && posts.length >= 4, label + ": the file never reached items 1, 3 and 5 ticked after four writes");
   const after = fs.readFileSync(reader.doc, "utf8");
   check(stripMarkers(after) === stripMarkers(original), label + ": the file's lines changed beyond their markers:\n" + after);
   check(
@@ -291,7 +306,11 @@ async function writeBackJourney(browser, name, reader) {
   fs.utimesSync(reader.doc, later, later);
   // click, not check(): the refused tick reverts at once, which check() would report as a failed click.
   await box(stale, "item-4").click();
-  await sleep(600);
+  await waitUntil(
+    () => stale.locator("#vellum-status").innerText().catch(() => ""),
+    (text) => /reload/i.test(text) && /changed|moved|line/i.test(text),
+    label + ": a stale tick was not refused visibly",
+  );
   const status = await stale.locator("#vellum-status").innerText().catch(() => "");
   check(/reload/i.test(status) && /changed|moved|line/i.test(status), label + ": a stale tick was not refused visibly: " + JSON.stringify(status));
   g = await groups(stale);
@@ -322,6 +341,19 @@ async function writeBackJourney(browser, name, reader) {
   // tool that keeps times) and must reload the page, not be mistaken for
   // it. Two ticks give two stamps; the third state has the first's time.
   const mine = await ctx.newPage();
+  // The stamps this page's own watch socket has been sent.
+  const watched = [];
+  mine.on("websocket", (ws) =>
+    ws.on("framereceived", (f) => {
+      const m = /^stamp (\d+ \d+)/.exec(String(f.payload));
+      if (m) watched.push(m[1]);
+    }),
+  );
+  // The writes this page has had answered.
+  let answered = 0;
+  mine.on("response", (r) => {
+    if (r.request().method() === "POST") r.finished().then(() => answered++, () => {});
+  });
   await open(mine, reader.url);
   const mtime = () => fs.statSync(reader.doc, { bigint: true }).mtimeNs;
   const startedAt = mtime();
@@ -337,7 +369,16 @@ async function writeBackJourney(browser, name, reader) {
   const summary = mine.locator("details.vellum-done > summary").first();
   if (!(await mine.locator("details.vellum-done").first().evaluate((d) => d.open))) await summary.click();
   await box(mine, "item-4").uncheck();
-  await sleep(800); // the watch reports the later stamp; the earlier one is forgotten
+  // The page has caught up once its watch reports the stamp the file has now.
+  const nowStamp = () => {
+    const st = fs.statSync(reader.doc, { bigint: true });
+    return st.mtimeNs + " " + st.size;
+  };
+  await waitUntil(async () => watched.slice(-1)[0], (last) => last === nowStamp(), label + ": the page's watch never reported the file's current stamp");
+  // It adopts that stamp as its own when the answer to its write arrives,
+  // so the watch alone does not say it has caught up.
+  await waitUntil(async () => answered, (n) => n >= 2, label + ": the page's two writes were not both answered");
+  await mine.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   const current = fs.readFileSync(reader.doc, "utf8");
   const restored = current.replace("- [x] item-3", "- [ ] item-3");
   check(restored !== current && restored.length === current.length, label + ": the fixture has no item 3 to restore");

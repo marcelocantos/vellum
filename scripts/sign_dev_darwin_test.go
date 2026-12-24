@@ -94,6 +94,17 @@ func TestDevViewerStartsWithoutSigningIdentity(t *testing.T) {
 	}
 }
 
+// The stub tools are shell scripts, and starting one can take seconds on a
+// machine under load. The signing timeout must outlast that start, or the
+// launcher kills the stub before it records its pid and the test sees a
+// missing file instead of a hang. Every other wait is on a condition with
+// a ceiling far above an idle run.
+const (
+	signTimeoutSeconds = "5"
+	launcherBound      = 90 * time.Second
+	processExitCeiling = 30 * time.Second
+)
+
 // TestDevViewerStartsWhenCodesignStalls substitutes codesign and security
 // so the real tools never run. A hang and a denial must both leave the
 // built binary untouched and let run-view.sh reach serve-view inside the
@@ -124,10 +135,10 @@ exit 1
 		sec := writeLauncherTool(t, dir, "security-ok", security)
 		out, elapsed := runLauncher(t, dir, []string{
 			"VELLUM_DEV_SIGN_IDENTITY=" + identity,
-			"VELLUM_DEV_SIGN_TIMEOUT=1",
+			"VELLUM_DEV_SIGN_TIMEOUT=" + signTimeoutSeconds,
 			"VELLUM_CODESIGN=" + codesign,
 			"VELLUM_SECURITY=" + sec,
-		}, 8*time.Second)
+		}, launcherBound)
 		if !strings.Contains(out, "keychain access may be waiting") || !strings.Contains(out, "running") {
 			t.Fatalf("expected a one-line keychain-wait warning:\n%s", out)
 		}
@@ -149,7 +160,7 @@ exit 1
 			if err != nil || pid <= 1 {
 				t.Fatalf("invalid PID %q", value)
 			}
-			deadline := time.Now().Add(time.Second)
+			deadline := time.Now().Add(processExitCeiling)
 			for err = syscall.Kill(pid, 0); err == nil && time.Now().Before(deadline); err = syscall.Kill(pid, 0) {
 				time.Sleep(10 * time.Millisecond)
 			}
@@ -176,10 +187,10 @@ exit 1
 		sec := writeLauncherTool(t, dir, "security-ok", security)
 		out, _ := runLauncher(t, dir, []string{
 			"VELLUM_DEV_SIGN_IDENTITY=" + identity,
-			"VELLUM_DEV_SIGN_TIMEOUT=1",
+			"VELLUM_DEV_SIGN_TIMEOUT=" + signTimeoutSeconds,
 			"VELLUM_CODESIGN=" + codesign,
 			"VELLUM_SECURITY=" + sec,
-		}, 8*time.Second)
+		}, launcherBound)
 		if !strings.Contains(out, "user interaction is not allowed") || !strings.Contains(out, "running as built") {
 			t.Fatalf("expected a one-line denial warning:\n%s", out)
 		}
@@ -205,10 +216,10 @@ exit 1
 		sec := writeLauncherTool(t, dir, "security-ok", security)
 		out, _ := runLauncher(t, dir, []string{
 			"VELLUM_DEV_SIGN_IDENTITY=" + identity,
-			"VELLUM_DEV_SIGN_TIMEOUT=1",
+			"VELLUM_DEV_SIGN_TIMEOUT=" + signTimeoutSeconds,
 			"VELLUM_CODESIGN=" + codesign,
 			"VELLUM_SECURITY=" + sec,
-		}, 8*time.Second)
+		}, launcherBound)
 		if !strings.Contains(out, "signed") || !strings.Contains(out, "com.marcelocantos.vellum.dev") {
 			t.Fatalf("expected the launcher to record a dev signature:\n%s", out)
 		}

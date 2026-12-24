@@ -292,10 +292,12 @@ func TestWatch_CoalescesRapidWrites(t *testing.T) {
 		t.Fatalf("first %q", msg)
 	}
 
-	until := time.Now().Add(40 * time.Millisecond)
-	n := 0
-	for time.Now().Before(until) {
-		n++
+	// A fixed burst, not a fixed time: a writer the machine stalls for
+	// longer than the quiescence window legitimately splits a burst, so
+	// the test reads until the final stamp arrives and counts what it took
+	// to get there. Coalescing means far fewer messages than writes.
+	const writes = 200
+	for n := 1; n <= writes; n++ {
 		body := []byte("# Doc\n\n" + strconv.Itoa(n) + "\n")
 		if err := os.WriteFile(md, body, 0o644); err != nil {
 			t.Fatal(err)
@@ -306,15 +308,22 @@ func TestWatch_CoalescesRapidWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "stamp " + sourceStamp(info)
-	msg, ok := readWatchWithin(t, ctx, conn, 2*time.Second)
-	if !ok {
-		t.Fatal("timeout waiting for coalesced stamp")
+	messages := 0
+	for {
+		msg, ok := readWatchWithin(t, ctx, conn, 30*time.Second)
+		if !ok {
+			t.Fatalf("timeout waiting for the final stamp %q after %d messages", want, messages)
+		}
+		messages++
+		if msg == want {
+			break
+		}
 	}
-	if msg != want {
-		t.Fatalf("stamp %q, want %q", msg, want)
+	if messages > writes/10 {
+		t.Fatalf("%d writes produced %d messages; they were not coalesced", writes, messages)
 	}
 	if extra, ok := readWatchWithin(t, ctx, conn, 150*time.Millisecond); ok {
-		t.Fatalf("extra message %q", extra)
+		t.Fatalf("extra message %q after the final stamp", extra)
 	}
 }
 

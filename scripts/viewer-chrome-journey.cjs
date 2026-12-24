@@ -831,6 +831,23 @@ async function readerPlace(page, name, dir, origin) {
         await page.waitForTimeout(800);
         const pane = page.locator("#vellum-scroll");
         const titled = () => page.locator(".vellum-doc").evaluate((e) => e.classList.contains("is-titled"));
+        // Wait on the state itself; the check after it reports a state that never comes.
+        const settled = (fn, arg) => page.waitForFunction(fn, arg, { timeout: 30000 }).catch(() => {});
+        // A jump scrolls smoothly: it is over once the pane has held still for a dozen frames.
+        const stillScrolling = () =>
+          page
+            .waitForFunction(
+              () => {
+                const t = document.getElementById("vellum-scroll").scrollTop;
+                const w = window;
+                if (w.__journeyStill && w.__journeyStill.t === t) w.__journeyStill.n++;
+                else w.__journeyStill = { t, n: 0 };
+                return w.__journeyStill.n >= 12;
+              },
+              null,
+              { timeout: 30000, polling: "raf" },
+            )
+            .catch(() => {});
         const scrollTo = (heading) =>
           page.evaluate((text) => {
             const h = [...document.querySelectorAll(".vellum-article :is(h2, h3)")].find((e) => e.textContent.trim() === text);
@@ -843,11 +860,12 @@ async function readerPlace(page, name, dir, origin) {
         check((await page.locator(".vellum-docname").innerText()) === "journey.md", `${name}: bar does not name the file`);
         check(!(await titled()), `${name}: bar shows the title before any scroll`);
         await scrollTo("Beta");
-        await page.waitForTimeout(200);
+        await settled(() => document.querySelector(".vellum-doc").classList.contains("is-titled"));
         check(await titled(), `${name}: bar does not show the title after scrolling`);
         check((await page.locator(".vellum-doctitle").innerText()) === title, `${name}: bar title text is wrong`);
         await page.click(".vellum-doc");
-        await page.waitForTimeout(200);
+        await stillScrolling();
+        await settled(() => document.getElementById("vellum-scroll").scrollTop === 0 && !document.querySelector(".vellum-doc").classList.contains("is-titled"));
         check((await pane.evaluate((e) => e.scrollTop)) === 0, `${name}: a click on the bar label does not return to the top`);
         check(!(await titled()), `${name}: bar still shows the title at the top`);
 
@@ -855,7 +873,10 @@ async function readerPlace(page, name, dir, origin) {
         // keeps its link in view.
         for (const heading of ["Alpha one", "Gamma", "Delta two", "Epsilon"]) {
           await scrollTo(heading);
-          await page.waitForTimeout(200);
+          await settled((h) => {
+            const links = [...document.querySelectorAll(".vellum-toc-active")];
+            return links.length === 1 && [h, h.split(" ")[0]].includes(links[0].textContent);
+          }, heading);
           const active = await page.evaluate(() => {
             const links = [...document.querySelectorAll(".vellum-toc-active")];
             const toc = document.getElementById("vellum-toc").getBoundingClientRect();
@@ -872,7 +893,13 @@ async function readerPlace(page, name, dir, origin) {
         }
         // A click marks its section and brings the heading just under the bar.
         await page.click('.vellum-toc-nav a:text-is("Beta")');
-        await page.waitForTimeout(900);
+        // The jump is over when the heading sits just under the bar and the pane holds still there.
+        await settled(() => {
+          const h = [...document.querySelectorAll(".vellum-article h2")].find((e) => e.textContent.trim() === "Beta");
+          const under = h.getBoundingClientRect().top - document.getElementById("vellum-scroll").getBoundingClientRect().top;
+          return under >= 0 && under < 40 && [...document.querySelectorAll(".vellum-toc-active")].some((a) => a.textContent.trim() === "Beta");
+        });
+        await stillScrolling();
         check((await page.locator(".vellum-toc-active").innerText()) === "Beta", `${name}: a clicked link is not the marked one`);
         const under = await page.evaluate(() => {
           const h = [...document.querySelectorAll(".vellum-article h2")].find((e) => e.textContent.trim() === "Beta");
@@ -881,9 +908,15 @@ async function readerPlace(page, name, dir, origin) {
         check(under >= 0 && under < 40, `${name}: the jumped-to heading is ${under}px below the bar`);
         // The end of the document marks its last section, which is too
         // short to reach the top of the pane.
+        // A click holds the marked section for a fixed time (ACTIVE_HEADING_HOLD_MS in
+        // the viewer), by the wall clock, so that is the one wait that is not a load guess:
+        // scroll once it has passed, for the pane marks nothing while it holds.
+        await page.waitForFunction(() => document.querySelector(".vellum-toc-active"), null, { timeout: 30000 }).catch(() => {});
+        await page.waitForTimeout(1200);
         await pane.evaluate((e) => (e.scrollTop = e.scrollHeight));
-        await page.waitForTimeout(900);
-        check((await page.locator(".vellum-toc-active").innerText()) === "Last", `${name}: the end of the document does not mark the last section`);
+        await stillScrolling();
+        await settled(() => [...document.querySelectorAll(".vellum-toc-active")].some((a) => a.textContent.trim() === "Last"));
+        check((await page.locator(".vellum-toc-active").innerText()) === "Last", `${name}: the end of the document does not mark the last section: ${JSON.stringify(await page.evaluate(() => [...document.querySelectorAll(".vellum-toc-active")].map((a) => a.textContent)))}`);
 
         // The panel's toggle.
         const toggle = page.locator('[data-vellum="toc-toggle"]');
@@ -966,7 +999,7 @@ async function readerPlace(page, name, dir, origin) {
         check(!(await tocShown()), `${name}: Escape does not close the panel`);
         await toggle.click();
         await page.click('.vellum-toc-nav a:text-is("Gamma")');
-        await page.waitForTimeout(300);
+        await page.locator("#vellum-toc").waitFor({ state: "hidden", timeout: 30000 }).catch(() => {});
         check(!(await tocShown()), `${name}: a link does not close the panel`);
         for (const width of [600, 360]) {
           await page.setViewportSize({ width, height: 800 });

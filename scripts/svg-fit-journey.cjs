@@ -31,7 +31,7 @@ const gutter = 32;
 const tolerance = 1.5;
 const smallPrintPx = 12;
 const typicalPx = 16;
-const hydrateTimeoutMs = 120000;
+const hydrateTimeoutMs = Number(process.env.HYDRATE_MS) || 120000;
 
 // A token in every diagram, so each run renders its own and the first
 // load never finds them in the fragment cache.
@@ -256,10 +256,30 @@ function measurePage({ gutter }) {
   // The diagrams near the top arrive on their own; images load lazily,
   // so ask for them now.
   async function settle(page) {
-    await page.waitForFunction((n) => document.querySelectorAll(".vellum-article > .mermaid-svg > svg").length >= n, topDiagrams, {
-      timeout: hydrateTimeoutMs,
+    // The viewer draws a diagram only when it is within a screen or so of
+    // the viewport. After a reload the images above the top diagrams are
+    // lazy and keep their reserved boxes, which can put those diagrams
+    // thousands of pixels down, so waiting alone never ends. Scroll the
+    // next undrawn one into view on every poll, as a reader would (the
+    // viewer's own scroll restore may move the page back after a nudge),
+    // then return to the top.
+    await page.waitForFunction(
+      (n) => {
+        const drawn = document.querySelectorAll(".vellum-article > .mermaid-svg > svg").length;
+        if (drawn >= n) return true;
+        const next = document.querySelector(".vellum-article > .mermaid-svg > .vellum-deferred-mermaid");
+        if (next) next.scrollIntoView({ block: "center" });
+        return false;
+      },
+      topDiagrams,
+      { timeout: hydrateTimeoutMs },
+    );
+    await page.evaluate(() => {
+      const pane = document.querySelector(".vellum-scroll");
+      if (pane) pane.scrollTop = 0;
+      window.scrollTo(0, 0);
+      document.querySelectorAll(".vellum-article img").forEach((img) => (img.loading = "eager"));
     });
-    await page.evaluate(() => document.querySelectorAll(".vellum-article img").forEach((img) => (img.loading = "eager")));
     await page.waitForFunction(() => [...document.querySelectorAll(".vellum-article img")].every((img) => img.complete && img.naturalWidth > 0));
     // Remote images are measured after load.
     await page.waitForFunction(() => !document.querySelector("[data-vellum-fit-pending]"));
