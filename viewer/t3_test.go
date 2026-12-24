@@ -635,10 +635,12 @@ func TestT3_UncleanCardPathsAreNotFound(t *testing.T) {
 	}
 }
 
+// The Windows gate allows no skips, so this runs there with what Windows
+// can express: a planted file at the temp name is replaced and the victim
+// stays untouched. Symlink creation needs a privilege Windows may not
+// grant, and permission bits do not exist there; those checks run on POSIX.
 func TestT3Advertise_ExclusiveTempAndPrivateDirectory(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX permissions and symlinks")
-	}
+	posix := runtime.GOOS != "windows"
 	addr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 49152}
 	ident, err := t3IdentityFor(addr)
 	if err != nil {
@@ -657,7 +659,11 @@ func TestT3Advertise_ExclusiveTempAndPrivateDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "github.com+marcelocantos+vellum+49152.json"
-	if err := os.Symlink(victim, filepath.Join(dir, "."+name+".tmp")); err != nil {
+	if posix {
+		if err := os.Symlink(victim, filepath.Join(dir, "."+name+".tmp")); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.WriteFile(filepath.Join(dir, "."+name+".tmp"), []byte("stale"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	remove, err := t3Advertise(ident, addr)
@@ -668,8 +674,15 @@ func TestT3Advertise_ExclusiveTempAndPrivateDirectory(t *testing.T) {
 	if got, _ := os.ReadFile(victim); string(got) != "keep" {
 		t.Fatalf("the secret went through a planted link: %q", got)
 	}
-	if info, err := os.Stat(filepath.Join(dir, name)); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("manifest %v, %v", info, err)
+	info, err := os.Stat(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posix && info.Mode().Perm() != 0o600 {
+		t.Fatalf("manifest mode %v", info.Mode().Perm())
+	}
+	if !posix {
+		return
 	}
 
 	// A directory others can write is refused, and nothing is written there.
