@@ -13,6 +13,7 @@ package importer
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -142,7 +143,7 @@ func ImportBytes(ctx context.Context, data []byte, opts *Options) (Result, error
 		ext = ".md"
 	}
 	tmp := filepath.Join(mediaDir, "source"+ext)
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	if err := writeFileAtomic(tmp, data); err != nil {
 		return Result{}, err
 	}
 	args := []string{"-f", format, "-t", "gfm", "--extract-media=" + mediaDir, tmp}
@@ -216,4 +217,30 @@ func formatFromExt(path string) string {
 	default:
 		return ""
 	}
+}
+
+// writeFileAtomic replaces path with data in one rename. The bundle
+// directory is named after the data's hash, so another import of the same
+// bytes may be reading path (as pandoc's input) while this one writes it;
+// a plain truncate-and-write would show that reader an empty file.
+func writeFileAtomic(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".write-*")
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(data)
+	cerr := f.Close()
+	if err := errors.Join(werr, cerr); err != nil {
+		os.Remove(f.Name())
+		return err
+	}
+	if err := os.Chmod(f.Name(), 0o644); err != nil {
+		os.Remove(f.Name())
+		return err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		os.Remove(f.Name())
+		return err
+	}
+	return nil
 }

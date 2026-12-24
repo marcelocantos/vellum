@@ -56,6 +56,25 @@ func TestUsableT3Nonce_IsBoundedLowercaseHex(t *testing.T) {
 	}
 }
 
+func TestT3IdentityFor_AdvertisesOnlyWhatT3Connects(t *testing.T) {
+	for _, tc := range []struct {
+		ip   net.IP
+		want bool
+	}{
+		{net.IPv4(127, 0, 0, 1), true},
+		{net.IPv6loopback, true},
+		{net.IPv4(127, 0, 0, 2), false},
+		{net.IPv4zero, false},
+		{net.IPv6unspecified, false},
+		{net.IPv4(192, 168, 1, 5), false},
+	} {
+		_, err := t3IdentityFor(&net.TCPAddr{IP: tc.ip, Port: 49152})
+		if (err == nil) != tc.want {
+			t.Errorf("t3IdentityFor(%v): err = %v, want advertised %v", tc.ip, err, tc.want)
+		}
+	}
+}
+
 func TestT3Identity_RefusesHostnames(t *testing.T) {
 	for _, bad := range []string{"http://localhost:9/t3", "http://example.com:9/t3"} {
 		if _, err := newT3Identity(bad); err == nil {

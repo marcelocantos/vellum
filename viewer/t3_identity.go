@@ -90,11 +90,18 @@ func (s *Server) t3Logf(format string, args ...any) {
 }
 
 // t3IdentityFor makes the identity for a listener: its baseUrl names the
-// address the listener is bound to, an IP literal as T3 requires.
+// address the listener is bound to, an IP literal as T3 requires. T3 Code
+// connects only to 127.0.0.1 and [::1], so a listener on any other address
+// (127.0.0.2, 0.0.0.0, a LAN address) is not advertised: the manifest must
+// name the address the listener is bound to, and another process can bind
+// 127.0.0.1 or [::1] on the same port and relay T3's challenges.
 func t3IdentityFor(ln net.Addr) (*t3Identity, error) {
 	ta, ok := ln.(*net.TCPAddr)
 	if !ok {
 		return nil, fmt.Errorf("not a TCP listener")
+	}
+	if !ta.IP.Equal(net.IPv4(127, 0, 0, 1)) && !ta.IP.Equal(net.IPv6loopback) {
+		return nil, fmt.Errorf("T3 Code connects only to 127.0.0.1 and [::1], so a listener on %s is not advertised", ta.IP)
 	}
 	return newT3Identity("http://" + net.JoinHostPort(ta.IP.String(), strconv.Itoa(ta.Port)) + T3PluginPath)
 }

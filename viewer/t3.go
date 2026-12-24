@@ -209,8 +209,10 @@ func embeddedRoute(reqPath string) (route string, ok bool) {
 	}
 	// The mux redirects an unclean path to its cleaned form, and for
 	// "/c/_vellum/../t3" or "/c/.." that form lies outside the card
-	// directory. A card path that is not already clean names nothing.
-	if path.Clean(route) != strings.TrimRight(route, "/") {
+	// directory. A card path that is not already clean, apart from one
+	// trailing slash, names nothing: "/f/x//" cleans to "/f/x" but is not
+	// that path.
+	if clean := path.Clean(route); route != clean && route != clean+"/" {
 		return "", false
 	}
 	return route, true
@@ -467,7 +469,7 @@ func (s *Server) t3HelloAck(frame *t3Frame) (t3HelloAck, bool) {
 	case frame.Protocol != t3Protocol:
 		s.t3Logf("T3 Code hello has protocol %d, not %d; closing", frame.Protocol, t3Protocol)
 	case !usableT3Nonce(frame.Nonce):
-		s.t3Logf("T3 Code hello has a missing or oversized nonce; closing")
+		s.t3Logf("T3 Code hello has a nonce that is not lowercase hex within the size limit; closing")
 	default:
 		return t3HelloAck{Type: "hello-ack", Proof: s.t3Identity.proof(t3ProofSocket, frame.Nonce)}, true
 	}

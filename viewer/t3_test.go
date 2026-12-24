@@ -618,6 +618,10 @@ func TestT3_UncleanCardPathsAreNotFound(t *testing.T) {
 		t3CardPrefix + "..",
 		t3CardPrefix + "f/./x",
 		t3CardPrefix + "_vellum//x",
+		t3CardPrefix + "f/x//",
+		t3CardPrefix + "f//",
+		t3CardPrefix + "_vellum//",
+		t3CardPrefix + "_vellum/katex//",
 	} {
 		req, _ := http.NewRequest(http.MethodGet, f.ts.URL+p, nil)
 		resp, err := noRedirect.Do(req)
