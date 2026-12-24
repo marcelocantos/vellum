@@ -148,6 +148,77 @@ async function noSideways(page, label) {
   check(over <= 1, label + ": the page scrolls sideways by " + over + "px at phone width");
 }
 
+// The triangle left of the Done label, as drawn: which way it points, how
+// far its colour stands from the page behind it, and where it sits.
+function triangle(page, index) {
+  return page.evaluate((i) => {
+    const sum = document.querySelectorAll(".vellum-article details.vellum-done > summary")[i];
+    const mark = getComputedStyle(sum, "::before");
+    if (mark.content === "none") return { drawn: false };
+    const rgb = (colour) => {
+      const c = document.createElement("canvas");
+      c.width = c.height = 1;
+      const x = c.getContext("2d", { willReadFrequently: true });
+      x.fillStyle = colour;
+      x.fillRect(0, 0, 1, 1);
+      return Array.from(x.getImageData(0, 0, 1, 1).data);
+    };
+    const lum = (c) => {
+      const [r, g, b] = c.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : Math.pow((v / 255 + 0.055) / 1.055, 2.4)));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    let behind = [255, 255, 255, 255];
+    for (let el = sum; el; el = el.parentElement) {
+      const c = rgb(getComputedStyle(el).backgroundColor);
+      if (c[3] > 0) {
+        behind = c;
+        break;
+      }
+    }
+    const a = lum(rgb(mark.borderLeftColor));
+    const b = lum(behind);
+    const box = sum.getBoundingClientRect();
+    // Only the left border is coloured, so unturned it points right, and a
+    // quarter turn on points it down. matrix(a, b, ...): b is the turn's sine.
+    const sine = mark.transform === "none" ? 0 : parseFloat(mark.transform.split(",")[1]);
+    const solid = (side) => rgb(mark["border" + side + "Color"])[3] > 0;
+    return {
+      drawn: parseFloat(mark.borderLeftWidth) >= 5 && solid("Left") && !solid("Top") && !solid("Bottom") && parseFloat(mark.borderRightWidth) === 0,
+      points: Math.abs(sine) < 0.1 ? "right" : sine > 0.9 ? "down" : "nowhere (" + mark.transform + ")",
+      beforeLabel: mark.marginRight !== "0px" && box.left + parseFloat(mark.marginLeft) + parseFloat(mark.borderLeftWidth) < box.left + box.width / 2,
+      contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
+      x: box.left + parseFloat(mark.marginLeft) + parseFloat(mark.borderLeftWidth) / 2,
+      y: box.top + box.height / 2,
+    };
+  }, index);
+}
+
+// The triangle says the Done section opens: right, at the label, while it is
+// closed, down while it is open, plain to see in light and dark, and a tap on it is a tap
+// on the label. A group with nothing done has nothing to open and no triangle.
+async function triangleJourney(page, label) {
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    const c = await triangle(page, 0);
+    check(c.drawn && c.beforeLabel && c.points === "right", label + ": the closed Done section has no triangle left of its label pointing right in " + scheme + ": " + JSON.stringify(c));
+    check(c.contrast >= 3, label + ": the triangle is too faint in " + scheme + ": contrast " + (c.contrast || 0).toFixed(2));
+  }
+  await page.emulateMedia({ colorScheme: null });
+  check(!(await triangle(page, 1)).drawn, label + ": a group with nothing done shows a triangle");
+  let c = await triangle(page, 0);
+  if (!c.drawn) return;
+  await page.mouse.click(c.x, c.y);
+  await until(page, (x) => x[0].expanded, label + ": a tap on the triangle did not open the Done section");
+  await sleep(250); // the turn takes 0.12s
+  c = await triangle(page, 0);
+  check(c.points === "down", label + ": the open Done section's triangle does not point down: " + JSON.stringify(c));
+  await page.mouse.click(c.x, c.y);
+  await until(page, (x) => !x[0].expanded, label + ": a tap on the triangle did not close the Done section");
+  await sleep(250);
+  c = await triangle(page, 0);
+  check(c.points === "right", label + ": the triangle did not turn back when the section closed: " + JSON.stringify(c));
+}
+
 async function writeBackJourney(browser, name, reader) {
   const ctx = await browser.newContext({ viewport: PHONE });
   // Consent to edit the file is asked once; the journey has already given it.
@@ -292,6 +363,7 @@ async function localJourney(browser, name, reader) {
   check(/stay in this browser/.test(note) && /cannot change the file/.test(note), label + ": the page does not say ticks stay here: " + note);
   const noConsent = await page.locator("#vellum-consent").isHidden();
   check(noConsent, label + ": a consent to edit the file is showing");
+  await triangleJourney(page, label);
 
   for (const item of ["item-3", "item-1", "item-2"]) {
     await box(page, item).check();

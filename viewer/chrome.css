@@ -1252,10 +1252,40 @@ html[data-vellum-theme="system"] .vellum-theme-btn .vellum-icon-system {
   font-variant-numeric: tabular-nums;
 }
 
+.vellum-article details.vellum-done > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* A small solid triangle left of the label, like a disclosure's own: it
+   points right, at the label, when the section is closed and down when
+   open. It is part of the summary, so the row is one target, and it takes
+   the label's colour, so it reads in light and dark. */
+.vellum-article details.vellum-done > summary::before {
+  content: "";
+  display: inline-block;
+  width: 0;
+  height: 0;
+  margin: 0 0.5em 0.12em 0.1em;
+  vertical-align: middle;
+  border-style: solid;
+  border-width: 0.32em 0 0.32em 0.5em;
+  border-color: transparent transparent transparent currentColor;
+  transition: transform 0.12s ease;
+}
+
+.vellum-article details.vellum-done[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+/* Nothing is done, so there is nothing to open: no triangle. */
 .vellum-article details.vellum-done.is-empty > summary {
   cursor: default;
   list-style: none;
   color: var(--v-fg-faint);
+}
+
+.vellum-article details.vellum-done.is-empty > summary::before {
+  content: none;
 }
 
 .vellum-article details.vellum-done.is-complete > summary {
@@ -1326,7 +1356,8 @@ html[data-vellum-theme="system"] .vellum-theme-btn .vellum-icon-system {
 @media (prefers-reduced-motion: reduce) {
   .vellum-article li.vellum-task-leaving,
   .vellum-article li.vellum-task-entering,
-  .vellum-article details.vellum-done > summary.is-bumped {
+  .vellum-article details.vellum-done > summary.is-bumped,
+  .vellum-article details.vellum-done > summary::before {
     animation: none;
     transition: none;
   }
