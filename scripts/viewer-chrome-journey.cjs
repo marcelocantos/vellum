@@ -869,6 +869,14 @@ async function readerPlace(page, name, dir, origin) {
         check((await pane.evaluate((e) => e.scrollTop)) === 0, `${name}: a click on the bar label does not return to the top`);
         check(!(await titled()), `${name}: bar still shows the title at the top`);
 
+        const where = (heading) =>
+          page.evaluate((text) => {
+            const h = [...document.querySelectorAll(".vellum-article :is(h2, h3)")].find((e) => e.textContent.trim() === text);
+            const pane = document.getElementById("vellum-scroll");
+            const top = h.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+            return `the heading is ${top}px below the pane's top, scroll ${pane.scrollTop} of ${pane.scrollHeight - pane.clientHeight}`;
+          }, heading);
+
         // The contents panel marks the section at the top of the pane and
         // keeps its link in view.
         for (const heading of ["Alpha one", "Gamma", "Delta two", "Epsilon"]) {
@@ -888,7 +896,7 @@ async function readerPlace(page, name, dir, origin) {
           check(active.length === 1, `${name}: at "${heading}" ${active.length} links are marked`);
           // A link inside a collapsed section is stood in for by its section's.
           const want = [heading, heading.split(" ")[0]];
-          check(active[0] && want.includes(active[0].text), `${name}: at "${heading}" the panel marks ${JSON.stringify(active)}`);
+          check(active[0] && want.includes(active[0].text), `${name}: at "${heading}" the panel marks ${JSON.stringify(active)}; ${await where(heading)}`);
           check(active[0] && active[0].shown, `${name}: the marked link for "${heading}" is out of view`);
         }
         // A click marks its section and brings the heading just under the bar.
