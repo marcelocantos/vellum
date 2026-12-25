@@ -316,12 +316,13 @@ async function writeBackJourney(browser, name, reader) {
   g = await groups(stale);
   check(g[0].open.includes("item-4"), label + ": the refused item left the open list: " + JSON.stringify(g[0]));
   check(fs.readFileSync(reader.doc, "utf8") === edited, label + ": a refused tick changed the file");
-  await stale.close();
 
   // A path outside the served folders is refused, even from a real page
-  // carrying its own token; so is the page for it.
-  const token = await page.locator(".vellum-chrome").getAttribute("data-task-token");
-  const verdict = await page.evaluate(
+  // carrying its own token; so is the page for it. Asked from the stale
+  // page: the edit above reloads any page whose watch is live, which would
+  // cut the request off.
+  const token = await stale.locator(".vellum-chrome").getAttribute("data-task-token");
+  const verdict = await stale.evaluate(
     async ({ outside, token }) => {
       const r = await fetch("/_vellum/task-toggle?path=" + encodeURIComponent(outside) + "&index=0&line=3&checked=0&stamp=x", {
         method: "POST",
@@ -333,6 +334,7 @@ async function writeBackJourney(browser, name, reader) {
     { outside: reader.secret, token },
   );
   check(verdict[0] === 403 && verdict[1] === 403, label + ": outside the roots answered " + JSON.stringify(verdict));
+  await stale.close();
   check(fs.readFileSync(reader.secret, "utf8") === "# Outside\n\n- [ ] not yours\n", label + ": the file outside the roots changed");
 
   // A stamp is a modification time and a size. After the watch has caught
