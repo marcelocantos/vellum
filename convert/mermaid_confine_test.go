@@ -191,10 +191,10 @@ func TestMermaid_ConfinedMatchesUnconfinedAndFetchesNothing(t *testing.T) {
 	t.Run("plain png matches unconfined", func(t *testing.T) {
 		pngEqual(t, confinedPNG(t, plain), unconfinedMermaid(t, plain, MermaidPNG))
 	})
-	worker := sharedMermaid.cmd
+	worker := sharedMermaid.proc
 	t.Run("plain svg matches unconfined", func(t *testing.T) {
 		got := confinedSVG(t, plain)
-		if worker == nil || sharedMermaid.cmd != worker {
+		if worker == nil || sharedMermaid.proc != worker {
 			t.Fatal("PNG and SVG renders did not share the same confined worker")
 		}
 		want := embedMermaidSVG(unconfinedMermaid(t, plain, MermaidSVG))

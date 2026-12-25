@@ -4,8 +4,10 @@
 package confluence
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zalando/go-keyring"
 )
@@ -45,5 +47,14 @@ func TestStoreCredential_RejectsBlank(t *testing.T) {
 	keyring.MockInit()
 	if err := StoreCredential(Credential{Site: "https://example.atlassian.net", Email: "a@b.c"}); err == nil {
 		t.Fatal("blank token was stored")
+	}
+}
+
+func TestKeychainThatNeverAnswersIsGivenUpOn(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	_, err := keychain(10*time.Millisecond, func() (string, error) { <-release; return "", nil })
+	if !errors.Is(err, errKeychainSilent) {
+		t.Fatalf("err = %v", err)
 	}
 }

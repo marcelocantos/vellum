@@ -6,11 +6,13 @@ package convert
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,15 +20,24 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/marcelocantos/vellum/internal/exttool"
 )
 
 // mermaidSession is one confined Chromium for the process. mmdc's cost
 // under load is puppeteer.launch, not the diagram, so each render is a
 // page on this browser instead of a new browser (🎯T111).
 type mermaidSession struct {
-	mu     sync.Mutex
+	// slot holds one token while a render has the session. It is a channel
+	// so a caller waiting its turn still sees its context end.
+	once sync.Once
+	slot chan struct{}
+
+	// startLimit and drawLimit override the defaults below; tests set them.
+	startLimit, drawLimit time.Duration
+
 	mmdc   string
-	cmd    *exec.Cmd
+	proc   *exttool.Process
 	stdin  io.WriteCloser
 	stdout *os.File
 	dec    *json.Decoder
@@ -39,7 +50,46 @@ var sharedMermaid mermaidSession
 // mermaidStartLimit is how long the worker and its Chromium have to come
 // up. Puppeteer's own launch limit is 30s; this one also covers a program
 // the system holds at launch, which would otherwise wait forever.
-const mermaidStartLimit = 2 * time.Minute
+//
+// mermaidDrawLimit is how long one diagram may take. Puppeteer gives up
+// on a Chromium call after 3 minutes; this one also covers a worker that
+// has stopped answering altogether.
+const (
+	mermaidStartLimit = 2 * time.Minute
+	mermaidDrawLimit  = 5 * time.Minute
+)
+
+var (
+	errMermaidStart = errors.New("did not start")
+	errMermaidDraw  = errors.New("was not drawn")
+)
+
+func (s *mermaidSession) lock(ctx context.Context) error {
+	s.once.Do(func() { s.slot = make(chan struct{}, 1) })
+	select {
+	case s.slot <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *mermaidSession) unlock() { <-s.slot }
+
+// await runs one exchange with the worker, giving up when ctx ends. It
+// stops the worker then, which also ends the exchange; what the exchange
+// wrote to must not be read after an error.
+func (s *mermaidSession) await(ctx context.Context, exchange func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- exchange() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		s.killLocked()
+		return context.Cause(ctx)
+	}
+}
 
 type mermaidReq struct {
 	ID     int    `json:"id"`
@@ -58,13 +108,15 @@ type mermaidResp struct {
 }
 
 func (s *mermaidSession) render(ctx context.Context, src, format, svgID string) ([]byte, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
 	if err := s.ensure(ctx); err != nil {
 		return nil, err
 	}
 	data, err := s.renderLocked(ctx, src, format, svgID)
-	if err != nil && s.cmd == nil && ctx.Err() == nil {
+	if err != nil && s.proc == nil && ctx.Err() == nil && !errors.Is(err, errMermaidDraw) {
 		if err := s.ensure(ctx); err != nil {
 			return nil, err
 		}
@@ -76,26 +128,25 @@ func (s *mermaidSession) render(ctx context.Context, src, format, svgID string) 
 func (s *mermaidSession) renderLocked(ctx context.Context, src, format, svgID string) ([]byte, error) {
 	s.nextID++
 	id := s.nextID
-	worker := s.cmd.Process
-	stop := context.AfterFunc(ctx, func() { _ = worker.Kill() })
-	defer func() {
-		if !stop() {
-			s.killLocked()
-		}
-	}()
+	limit := cmp.Or(s.drawLimit, mermaidDrawLimit)
+	drawCtx, cancel := context.WithTimeoutCause(ctx, limit, errMermaidDraw)
+	defer cancel()
 
-	if err := json.NewEncoder(s.stdin).Encode(mermaidReq{ID: id, Src: src, Format: format, SVGID: svgID}); err != nil {
+	stdin, dec := s.stdin, s.dec
+	var resp mermaidResp
+	err := s.await(drawCtx, func() error {
+		if err := json.NewEncoder(stdin).Encode(mermaidReq{ID: id, Src: src, Format: format, SVGID: svgID}); err != nil {
+			return err
+		}
+		return dec.Decode(&resp)
+	})
+	if err != nil {
 		s.killLocked()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("mmdc: %w", err)
-	}
-	var resp mermaidResp
-	if err := s.dec.Decode(&resp); err != nil {
-		s.killLocked()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if errors.Is(err, errMermaidDraw) {
+			return nil, fmt.Errorf("mmdc: diagram %w within %s", errMermaidDraw, limit)
 		}
 		return nil, fmt.Errorf("mmdc: %w: %s", err, s.stderr.string())
 	}
@@ -127,7 +178,7 @@ func (s *mermaidSession) ensure(ctx context.Context) error {
 	}
 	// A test that points PATH at another mmdc must not keep drawing with
 	// the previous browser.
-	if s.cmd != nil && s.mmdc == mmdc {
+	if s.proc != nil && s.mmdc == mmdc {
 		return nil
 	}
 	return s.start(ctx, mmdc)
@@ -158,6 +209,30 @@ func (s *mermaidSession) start(ctx context.Context, mmdc string) error {
 	// module leaves standard input available for the render requests.
 	cmd := exec.Command(node, "--import", mermaidConfineHookURL(), "--input-type=module", "--eval", mermaidReuseWorker)
 	cmd.Env = append(os.Environ(), "VELLUM_MMDC_CONFINED_TOKEN="+token, "VELLUM_MMDC_ENTRY="+entry)
+	if err := s.connect(ctx, node, cmd, token); err != nil {
+		return err
+	}
+	s.mmdc = mmdc
+	return nil
+}
+
+// connect starts the worker cmd and waits for its ready line, within the
+// start limit from before the launch itself.
+func (s *mermaidSession) connect(ctx context.Context, node string, cmd *exec.Cmd, token string) error {
+	limit := cmp.Or(s.startLimit, mermaidStartLimit)
+	startCtx, cancel := context.WithTimeoutCause(ctx, limit, errMermaidStart)
+	defer cancel()
+	// failed names why the worker is not up, when a context says.
+	failed := func() error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(context.Cause(startCtx), errMermaidStart) {
+			return fmt.Errorf("mmdc: %s or its Chromium %w within %s", node, errMermaidStart, limit)
+		}
+		return nil
+	}
+
 	// Own the reader so cmd.Wait cannot close stdout during a decode.
 	stdout, childOut, err := os.Pipe()
 	if err != nil {
@@ -172,34 +247,23 @@ func (s *mermaidSession) start(ctx context.Context, mmdc string) error {
 	}
 	stderr := &tailBuf{}
 	cmd.Stderr = stderr
-	err = cmd.Start()
-	_ = childOut.Close()
+	proc, err := exttool.Start(startCtx, cmd, childOut)
 	if err != nil {
 		_ = stdout.Close()
-		return err
+		return cmp.Or(failed(), err)
 	}
-	go func() { _ = cmd.Wait() }()
 
-	s.cmd = cmd
+	s.proc = proc
 	s.stdin = stdin
 	s.stdout = stdout
 	s.dec = json.NewDecoder(bufio.NewReaderSize(stdout, 64*1024))
 	s.stderr = stderr
-	stop := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
-	late := time.AfterFunc(mermaidStartLimit, func() {
-		_ = cmd.Process.Kill()
-		_ = stdout.Close() // a process that will not die still ends the wait
-	})
+	dec := s.dec
 	var ready mermaidResp
-	err = s.dec.Decode(&ready)
-	stop()
-	if !late.Stop() {
+	err = s.await(startCtx, func() error { return dec.Decode(&ready) })
+	if stopped := failed(); stopped != nil {
 		s.killLocked()
-		return fmt.Errorf("mmdc: %s or its Chromium did not start within %s", node, mermaidStartLimit)
-	}
-	if ctx.Err() != nil {
-		s.killLocked()
-		return ctx.Err()
+		return stopped
 	}
 	if err != nil || !ready.Ready || ready.Token != token {
 		s.killLocked()
@@ -212,22 +276,22 @@ func (s *mermaidSession) start(ctx context.Context, mmdc string) error {
 		}
 		return notConfined(detail)
 	}
-	s.mmdc = mmdc
 	return nil
 }
 
+// killLocked stops the worker and everything it started, and reaps it.
 func (s *mermaidSession) killLocked() {
-	if s.cmd != nil {
-		// The worker's DevTools pipe closes with it, so Chromium exits too.
-		_ = s.cmd.Process.Kill()
-	}
 	if s.stdin != nil {
 		_ = s.stdin.Close()
 	}
 	if s.stdout != nil {
 		_ = s.stdout.Close()
 	}
-	s.cmd = nil
+	if s.proc != nil {
+		// The worker's DevTools pipe closes with it, so Chromium exits too.
+		s.proc.Stop()
+	}
+	s.proc = nil
 	s.stdin = nil
 	s.stdout = nil
 	s.dec = nil

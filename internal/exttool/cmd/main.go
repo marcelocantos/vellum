@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -33,7 +34,7 @@ func main() {
 				}
 				return
 			}
-			if err := exttool.Launches(path, limit); err != nil {
+			if err := exttool.Launches(context.Background(), path, limit); err != nil {
 				problems[i] = err.Error()
 			}
 		})

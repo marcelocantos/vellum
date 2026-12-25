@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/yuin/goldmark"
@@ -140,7 +141,8 @@ func RenderEmail(src []byte, baseDir string) (mail *Email, notes []string, err e
 	// The document's own HTML goes through the viewer's allow-list first:
 	// no script, no <style>, no positioning. Placeholders are added after,
 	// as Render does, so only the document's markup is filtered.
-	body := mermaid.deferAll(math.deferAll(safehtml.Document(buf.String())))
+	raw := buf.String()
+	body := mermaid.deferAll(math.deferAll(safehtml.Document(raw)))
 
 	nodes, err := nethtml.ParseFragment(strings.NewReader(body), &nethtml.Node{
 		Type: nethtml.ElementNode, Data: "body", DataAtom: atom.Body,
@@ -154,6 +156,7 @@ func RenderEmail(src []byte, baseDir string) (mail *Email, notes []string, err e
 	}
 
 	e := &emailRenderer{baseDir: baseDir, cids: map[string]string{}}
+	e.noteDroppedLinks(raw)
 	e.normalise(root)
 	text := emailText(root)
 	e.style(root, false)
@@ -186,6 +189,40 @@ func (e *emailRenderer) note(format string, args ...any) {
 	e.notes = append(e.notes, "email: "+fmt.Sprintf(format, args...))
 }
 
+// mailSchemes are the link schemes a mail recipient can follow.
+var mailSchemes = map[string]bool{"http": true, "https": true, "mailto": true, "tel": true}
+
+// noteDroppedLinks reports the links in the unsanitised markup whose
+// address the allow-list removes (slack:, obsidian: …): the tree normalise
+// sees no longer says they were links. file: stays on that list, so
+// normalise reports it itself.
+func (e *emailRenderer) noteDroppedLinks(raw string) {
+	z := nethtml.NewTokenizer(strings.NewReader(raw))
+	for {
+		tt := z.Next()
+		if tt == nethtml.ErrorToken {
+			return
+		}
+		if tt != nethtml.StartTagToken && tt != nethtml.SelfClosingTagToken {
+			continue
+		}
+		tok := z.Token()
+		if tok.DataAtom != atom.A {
+			continue
+		}
+		for _, a := range tok.Attr {
+			u, err := url.Parse(strings.TrimSpace(a.Val))
+			if a.Key == "href" && err == nil && u.Scheme != "" && u.Scheme != "file" && !mailSchemes[u.Scheme] {
+				e.noteDeadLink(a.Val)
+			}
+		}
+	}
+}
+
+func (e *emailRenderer) noteDeadLink(href string) {
+	e.note("link %q cannot be followed from a mail (only http, https, mailto and tel can); its text is kept without the link", href)
+}
+
 // normalise rewrites what no mail client can use into plain markup, so
 // the HTML and the plain-text part are built from the same tree: math and
 // Mermaid placeholders become their source, task checkboxes become box
@@ -203,6 +240,16 @@ func (e *emailRenderer) normalise(n *nethtml.Node) {
 		}
 		class := getAttr(c, "class")
 		switch {
+		case c.Namespace == "svg" && c.Data == "svg":
+			// Gmail and Outlook draw no inline SVG, and its text and
+			// stylesheet would arrive as loose words.
+			e.note("an inline SVG is not shown by mail clients; convert it to PNG and reference that file")
+			span := elem(atom.Span, "span")
+			span.AppendChild(textNode(svgLabel(c)))
+			span.Attr = []nethtml.Attribute{{Key: emailMissingAttr, Val: "1"}}
+			n.InsertBefore(span, c)
+			n.RemoveChild(c)
+			continue
 		case hasAttr(c, deferredAttr) && strings.Contains(class, deferredClass+"-mermaid"):
 			// <div placeholder><pre>source</pre></div> → <pre><code>source</code></pre>
 			pre := elem(atom.Pre, "pre")
@@ -262,11 +309,40 @@ func (e *emailRenderer) normalise(n *nethtml.Node) {
 				e.normalise(c)
 				unwrap(n, c)
 				continue
+			case !mailLink(href):
+				e.noteDeadLink(href)
+				e.normalise(c)
+				unwrap(n, c)
+				continue
 			}
 		}
 		e.normalise(c)
 	}
 }
+
+// mailLink reports whether a recipient can follow href. A //host address
+// is not one: a mail has no scheme to lend it.
+func mailLink(href string) bool {
+	u, err := url.Parse(href)
+	return err == nil && mailSchemes[u.Scheme]
+}
+
+// svgLabel names an inline SVG by its own title or aria-label.
+func svgLabel(svg *nethtml.Node) string {
+	name := strings.TrimSpace(getAttr(svg, "aria-label"))
+	for c := svg.FirstChild; c != nil && name == ""; c = c.NextSibling {
+		if c.Type == nethtml.ElementNode && c.Data == "title" {
+			name = strings.TrimSpace(nodeText(c))
+		}
+	}
+	if name == "" {
+		return "[image]"
+	}
+	return "[image: " + name + "]"
+}
+
+// emailMissingAttr marks a placeholder normalise made, for style.
+const emailMissingAttr = "data-vellum-email-missing"
 
 // emailTaskAttr marks a task-list item between normalise and style. It
 // never reaches the output: style replaces every attribute it knows.
@@ -287,6 +363,7 @@ func (e *emailRenderer) style(n *nethtml.Node, inPre bool) {
 			continue
 		}
 		task := hasAttr(c, emailTaskAttr)
+		missing := hasAttr(c, emailMissingAttr)
 		align := textAlign(getAttr(c, "style"))
 		kept := c.Attr[:0]
 		for _, a := range c.Attr {
@@ -302,6 +379,9 @@ func (e *emailRenderer) style(n *nethtml.Node, inPre bool) {
 		c.Attr = kept
 
 		css := emailStyles[c.DataAtom]
+		if missing {
+			css = emailMissingStyle
+		}
 		switch c.DataAtom {
 		case atom.Code:
 			if inPre {
@@ -427,10 +507,21 @@ func (e *emailRenderer) attach(src string) (string, error) {
 	}
 	cid := "img-" + hex.EncodeToString(h.Sum(nil))[:16] + "@vellum"
 	e.cids[p] = cid
-	e.attachments = append(e.attachments, Attachment{
+	e.attachments = addAttachments(e.attachments, Attachment{
 		CID: cid, Path: p, ContentType: ctype, Filename: filepath.Base(p),
 	})
 	return cid, nil
+}
+
+// addAttachments appends those of more whose Content-ID is new: the same
+// bytes under another path are one MIME part.
+func addAttachments(to []Attachment, more ...Attachment) []Attachment {
+	for _, a := range more {
+		if !slices.ContainsFunc(to, func(b Attachment) bool { return b.CID == a.CID }) {
+			to = append(to, a)
+		}
+	}
+	return to
 }
 
 // hasScheme reports whether href names its own destination (https:,

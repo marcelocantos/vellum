@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+
+	"github.com/marcelocantos/vellum/internal/exttool"
 )
 
 // finderIcon is Finder's application icon as macOS ships it.
@@ -26,7 +28,7 @@ func platformFileManagerIcon() ([]byte, bool) {
 	defer os.RemoveAll(dir)
 	out := filepath.Join(dir, "finder.png")
 	cmd := exec.Command("/usr/bin/sips", "-s", "format", "png", "-Z", fileManagerIconPixels, finderIcon, "--out", out)
-	if err := cmd.Run(); err != nil {
+	if _, err := exttool.Tool(cmd, commandLimit); err != nil {
 		return nil, false
 	}
 	data, err := os.ReadFile(out)

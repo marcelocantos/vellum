@@ -328,6 +328,98 @@ func TestEmailReportsWhatAMailCannotCarry(t *testing.T) {
 	}
 }
 
+// A mail shows no inline SVG and follows only web, mail and phone links:
+// the rest becomes readable text, and is reported.
+func TestEmailReplacesWhatAMailCannotShowOrFollow(t *testing.T) {
+	mail, notes := renderEmailT(t, "Chart: <svg viewBox=\"0 0 10 10\"><title>Sales</title>"+
+		"<style>.a{fill:red}</style><rect width=\"9\" height=\"9\"/></svg>\n\n"+
+		"[disk](file:///Users/a/x.pdf) [host](//example.com/p) [app](slack://c) <a href=\"obsidian://o\">note</a>\n\n"+
+		"[w](https://example.com) [h](HTTP://example.com) [m](mailto:a@example.com) [t](tel:+1234)\n", "")
+	for _, el := range elements(t, mail.HTML) {
+		if el.Data == "svg" || el.Data == "rect" {
+			t.Errorf("<%s> is in the mail:\n%s", el.Data, mail.HTML)
+		}
+	}
+	links := 0
+	for _, el := range elements(t, mail.HTML) {
+		if el.Data == "a" {
+			links++
+		}
+	}
+	if links != 4 {
+		t.Errorf("%d links, want the web, mail and phone ones only:\n%s", links, mail.HTML)
+	}
+	for _, part := range []string{mail.HTML, mail.Text} {
+		if !strings.Contains(part, "[image: Sales]") || strings.Contains(part, "fill:red") {
+			t.Errorf("the SVG has no readable placeholder:\n%s", part)
+		}
+		for _, dead := range []string{"file:", "//example.com/p)", "slack:", "obsidian:"} {
+			if strings.Contains(part, dead) {
+				t.Errorf("%q survives in:\n%s", dead, part)
+			}
+		}
+		for _, label := range []string{"disk", "host", "app", "note"} {
+			if !strings.Contains(part, label) {
+				t.Errorf("the text of link %q is lost:\n%s", label, part)
+			}
+		}
+	}
+	joined := strings.Join(notes, "\n")
+	for _, want := range []string{"inline SVG", `"file:///Users/a/x.pdf"`, `"//example.com/p"`, `"slack://c"`, `"obsidian://o"`} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("notes do not mention %s:\n%s", want, joined)
+		}
+	}
+	if len(notes) != 5 {
+		t.Errorf("%d notes, want 5:\n%s", len(notes), joined)
+	}
+}
+
+// The same bytes under two names, in one document or across a batch, are
+// one MIME part: a repeated Content-ID is not a valid message.
+func TestRunEmailAttachesIdenticalImagesOnce(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"a.png": string(onePixelPNG), "b.png": string(onePixelPNG),
+		"one.md": "![a](a.png) ![b](b.png)\n", "two.md": "![b](b.png)\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := Run(t.Context(), &Request{
+		From: Endpoint{Media: MediaFile, Paths: []string{filepath.Join(dir, "one.md"), filepath.Join(dir, "two.md")}},
+		To:   Endpoint{Media: MediaFile, Format: "email"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Attachments) != 1 || res.Text != "" {
+		t.Errorf("attachments = %+v, text = %q", res.Attachments, res.Text)
+	}
+	mail, _ := renderEmailT(t, "![a](a.png) ![b](b.png)\n", dir)
+	if len(mail.Attachments) != 1 || strings.Count(mail.HTML, "cid:"+mail.Attachments[0].CID) != 2 {
+		t.Errorf("attachments = %+v for\n%s", mail.Attachments, mail.HTML)
+	}
+}
+
+func TestRunEmailKeepsItsSource(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(src, []byte("# Hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Run(t.Context(), &Request{
+		From: Endpoint{Media: MediaFile, Path: src, Format: "markdown"},
+		To:   Endpoint{Media: MediaFile, Format: "email", Path: strings.TrimSuffix(src, ".txt") + ".html"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "over its source") {
+		t.Errorf("err = %v", err)
+	}
+	if got, _ := os.ReadFile(src); string(got) != "# Hi\n" {
+		t.Errorf("the source now reads %q", got)
+	}
+}
+
 func TestRunEmail(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -397,6 +489,7 @@ func TestRunEmail(t *testing.T) {
 			{Endpoint{Media: MediaClipboard, Format: "email"}, "needs to.media content or file"},
 			{Endpoint{Media: MediaFileReference, Format: "email", Path: filepath.Join(dir, "x.html")}, "needs to.media content or file"},
 			{Endpoint{Media: MediaFile, Format: "email", Path: filepath.Join(dir, "x.txt")}, "must name the HTML file"},
+			{Endpoint{Media: MediaFile, Format: "email", Path: filepath.Join(dir, "x.TXT")}, "must name the HTML file"},
 		} {
 			_, err := Run(ctx, &Request{From: Endpoint{Media: MediaFile, Path: src}, To: tc.to})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {

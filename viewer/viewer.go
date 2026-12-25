@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/marcelocantos/vellum/convert"
+	"github.com/marcelocantos/vellum/internal/exttool"
 )
 
 // Format selects the rendered form for View.
@@ -500,9 +501,13 @@ func openPath(path string) error {
 	default:
 		return fmt.Errorf("viewer: open not supported on %s", runtime.GOOS)
 	}
-	out, err := cmd.CombinedOutput()
+	out, err := exttool.Open(cmd, commandLimit)
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
+
+// commandLimit is how long a system command that only hands something on
+// (open, a server launch, sips) may take before it is called stuck.
+const commandLimit = 30 * time.Second

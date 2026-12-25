@@ -9,13 +9,16 @@
 set -u
 limit="$1"
 shift
-command -v timeout >/dev/null || {
-	echo "with-limit: no \`timeout\` on PATH (brew install coreutils)" >&2
+# coreutils installs it as gtimeout on macOS unless its gnubin is on PATH.
+timeout=$(command -v timeout || command -v gtimeout) || {
+	echo "with-limit: no \`timeout\` or \`gtimeout\` on PATH (brew install coreutils)" >&2
 	exit 1
 }
-timeout --kill-after=10s "$limit" "$@"
+"$timeout" --kill-after=10s "$limit" "$@"
 rc=$?
-if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+if [ "$rc" -eq 124 ]; then
 	echo "with-limit: stopped after $limit without finishing: $*" >&2
+elif [ "$rc" -eq 137 ]; then
+	echo "with-limit: killed (at the $limit limit, or by something else): $*" >&2
 fi
 exit "$rc"

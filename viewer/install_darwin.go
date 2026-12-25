@@ -12,6 +12,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/marcelocantos/vellum/internal/exttool"
 )
 
 const (
@@ -174,17 +177,21 @@ func writeAppBundle(appPath, vellumPath string) error {
 // touch the keychain and cannot prompt.
 func sealBundle(appPath string) error {
 	cmd := exec.Command("codesign", "--force", "--sign", "-", appPath)
-	out, err := cmd.CombinedOutput()
+	out, err := exttool.Tool(cmd, toolLimit)
 	if err != nil {
 		return fmt.Errorf("sealing %s: %v\n%s", appPath, err, strings.TrimSpace(string(out)))
 	}
 	verify := exec.Command("codesign", "--verify", "--strict", appPath)
-	vout, verr := verify.CombinedOutput()
+	vout, verr := exttool.Tool(verify, toolLimit)
 	if verr != nil {
 		return fmt.Errorf("sealed %s does not verify: %v\n%s", appPath, verr, strings.TrimSpace(string(vout)))
 	}
 	return nil
 }
+
+// toolLimit is how long an install step (codesign, clang, lsregister,
+// duti) may take; compiling the applet is the longest, in seconds.
+const toolLimit = 5 * time.Minute
 
 // systemClang is Apple's clang driver, which always targets an SDK the
 // installed Command Line Tools (or Xcode) actually ship.
@@ -228,7 +235,7 @@ func compileApplet(outPath string) error {
 		"-o", outPath,
 		srcPath,
 	)
-	out, err := cmd.CombinedOutput()
+	out, err := exttool.Tool(cmd, toolLimit)
 	if err != nil {
 		return fmt.Errorf("compiling VellumViewer applet: %v\n%s", err, strings.TrimSpace(string(out)))
 	}
@@ -255,7 +262,7 @@ func lsregister(appPath string) error {
 		ls = "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister"
 	}
 	cmd := exec.Command(ls, "-f", appPath)
-	out, err := cmd.CombinedOutput()
+	out, err := exttool.Tool(cmd, toolLimit)
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -277,7 +284,7 @@ func setDefaultHandler() error {
 	var errs []string
 	for _, t := range targets {
 		cmd := exec.Command("duti", "-s", BundleID, t, "all")
-		out, err := cmd.CombinedOutput()
+		out, err := exttool.Tool(cmd, toolLimit)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v (%s)", t, err, strings.TrimSpace(string(out))))
 		}

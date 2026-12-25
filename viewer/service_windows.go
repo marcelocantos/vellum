@@ -14,7 +14,10 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf16"
+
+	"github.com/marcelocantos/vellum/internal/exttool"
 )
 
 // InstallService registers a per-user Scheduled Task that starts
@@ -104,8 +107,11 @@ func ServiceStatus() (string, error) {
 	return out, nil
 }
 
+// serviceLimit is how long schtasks or powershell may take.
+const serviceLimit = 2 * time.Minute
+
 func schtasks(args ...string) (string, error) {
-	out, err := exec.Command("schtasks", args...).CombinedOutput()
+	out, err := exttool.Tool(exec.Command("schtasks", args...), serviceLimit)
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -118,7 +124,7 @@ func stopStrayServers(exe string) {
 	ps := `Get-CimInstance Win32_Process -Filter "Name='` + filepath.Base(exe) + `'" | ` +
 		`Where-Object { $_.CommandLine -like '*serve-view*' -and $_.ProcessId -ne $PID } | ` +
 		`ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`
-	_ = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps).Run()
+	_, _ = exttool.Tool(exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps), serviceLimit)
 }
 
 type taskXML struct {

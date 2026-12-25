@@ -570,7 +570,9 @@ exit); the body is still returned, so decide whether to send it.
 | `$…$` / `$$…$$` math | the LaTeX source, as code |
 | a Mermaid block | its source, as a code block |
 | an SVG, `data:`, `file:`, missing or unreadable image | its alt text, as `[image: alt]` |
+| an inline `<svg>` | its title or `aria-label`, as `[image: …]` |
 | a relative link (`other.md`) | its text, without the link |
+| any link but `http`, `https`, `mailto` or `tel` (`file:`, `//host`, `slack:`) | its text, without the link |
 
 Not reported: in-page links (`#section`) lose their anchor, task boxes
 become ☑ and ☐, footnote references become `[1]`, raw HTML is cut down
@@ -758,7 +760,7 @@ diagram does not fit; most diagrams render correctly at 1.0.
 
 Convert can emit a static Contents list (nested `ul`/`li`/`a` to heading
 IDs, depth h1–h3). No JavaScript. The same block appears in PDF, HTML
-file, clipboard/email, and the viewer article.
+file, clipboard, and the viewer article. The `email` format has none.
 
 Two ways to request it:
 
@@ -769,7 +771,7 @@ Two ways to request it:
   placement and only one list is emitted.
 
 PDF adds dotted leaders and page numbers via paged-media CSS
-(`leader` + `target-counter`). HTML and email keep the nested links;
+(`leader` + `target-counter`). HTML keeps the nested links;
 those CSS functions are ignored there. Documents with no headings get
 no Contents block. The generated “Contents” heading is not listed in
 the list. PDF reader bookmarks (`style.bookmarks`) stay independent.

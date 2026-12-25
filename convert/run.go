@@ -106,9 +106,11 @@ type Result struct {
 	// so Markdown file references resolve for agents.
 	MediaDir string
 	Assets   []string
-	// Text and Attachments are set by the email format: the plain-text
-	// alternative of the HTML in Content (or in the first path), and the
-	// local images that HTML shows as cid: references.
+	// Text and Attachments are set by the email format. Attachments are
+	// the local images the HTML shows as cid: references, across a batch.
+	// Text is the plain-text alternative of one document's HTML (in
+	// Content or the first path); a batch leaves it empty, and each
+	// document's text is in its own .txt file.
 	Text        string
 	Attachments []Attachment
 }
@@ -194,10 +196,10 @@ func Run(ctx context.Context, req *Request) (*Result, error) {
 				out.MediaDir = item.MediaDir
 			}
 			out.Assets = append(out.Assets, item.Assets...)
-			if item.Text != "" {
+			if len(inputs) == 1 {
 				out.Text = item.Text
 			}
-			out.Attachments = append(out.Attachments, item.Attachments...)
+			out.Attachments = addAttachments(out.Attachments, item.Attachments...)
 		}
 		if err != nil {
 			var se *SoftError
@@ -380,6 +382,13 @@ func runOne(ctx context.Context, in inputItem, from, to Endpoint, opts *Options,
 	}
 }
 
+// sameFile reports whether two paths name one existing file.
+func sameFile(a, b string) bool {
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
+}
+
 // runEmail is the email format: the HTML body goes where to.media says
 // (inline, or a file with the plain-text part beside it), and the
 // plain-text part and inline images ride on the result.
@@ -391,8 +400,12 @@ func runEmail(in inputItem, to Endpoint, md, baseDir string, res *Result) (*Resu
 			return nil, err
 		}
 		textPath = strings.TrimSuffix(htmlPath, filepath.Ext(htmlPath)) + ".txt"
-		if textPath == htmlPath {
+		// macOS and Windows ignore case in names, so mail.TXT is mail.txt.
+		if strings.EqualFold(textPath, htmlPath) {
 			return nil, fmt.Errorf("convert: format email writes the plain-text part to %s, so to.path must name the HTML file (for example .html)", textPath)
+		}
+		if in.path != "" && sameFile(textPath, in.path) {
+			return nil, fmt.Errorf("convert: format email would write the plain-text part over its source %s; give to.path another name", in.path)
 		}
 	}
 	mail, notes, err := RenderEmail([]byte(md), baseDir)

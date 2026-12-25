@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marcelocantos/vellum/internal/exttool"
 	"github.com/marcelocantos/vellum/internal/hint"
 )
 
@@ -36,14 +37,12 @@ func EnsureViewServer(origin string) error {
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	detach(cmd)
-	if err := cmd.Start(); err != nil {
+	// The server outlives this process; only its launch is waited for.
+	if err := exttool.Detach(cmd, commandLimit); err != nil {
 		return fmt.Errorf("starting view server: %w\n"+
 			"  Start it with: "+hint.StartViewer()+"\n"+
 			"  Or foreground:  vellum serve-view", err)
 	}
-	// Detach: do not wait; child is session leader.
-	_ = cmd.Process.Release()
-
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if err := ProbeViewServer(origin); err == nil {

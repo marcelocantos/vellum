@@ -19,6 +19,7 @@ import (
 
 	"github.com/marcelocantos/vellum/clipboard"
 	"github.com/marcelocantos/vellum/convert"
+	"github.com/marcelocantos/vellum/internal/exttool"
 )
 
 func queryAbsPath(r *http.Request) (string, error) {
@@ -298,12 +299,11 @@ func revealInFinder(path string) error {
 	case "windows":
 		// explorer.exe exits 1 even on success, so only a start failure
 		// is an error.
-		return exec.Command("explorer", "/select,"+filepath.Clean(path)).Start()
+		return exttool.Detach(exec.Command("explorer", "/select,"+filepath.Clean(path)), commandLimit)
 	default:
 		return fmt.Errorf("reveal in file manager is not supported on %s", runtime.GOOS)
 	}
-	cmd := exec.Command("open", "-R", path)
-	out, err := cmd.CombinedOutput()
+	out, err := exttool.Open(exec.Command("open", "-R", path), commandLimit)
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}

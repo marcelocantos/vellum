@@ -32,7 +32,7 @@ try {
   // Global modules live under <prefix>/lib/node_modules on Unix and
   // <prefix>/node_modules on Windows (%APPDATA%\\npm).
   const path = require("path");
-  const prefix = execSync("npm prefix -g", {encoding: "utf8"}).trim();
+  const prefix = execSync("npm prefix -g", {encoding: "utf8", timeout: 60000}).trim();
   let lastErr = e;
   for (const dir of [path.join(prefix, "lib", "node_modules"), path.join(prefix, "node_modules")]) {
     try {
