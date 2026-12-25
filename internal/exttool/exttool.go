@@ -15,7 +15,9 @@
 //
 // A converter runs in a process group of its own (a job on Windows), so
 // stopping it stops what it started. SIGKILL of vellum itself is the one
-// ending Unix gives no chance to pass on.
+// ending Unix gives no chance to pass on. A command that returns with
+// something still running calls StopAll, and one that catches signals
+// does so with SignalContext.
 package exttool
 
 import (
@@ -97,7 +99,7 @@ func run(ctx context.Context, cmd *exec.Cmd, lim limits) (stdout, stderr []byte,
 		case <-ctx.Done():
 			// The buffers are dropped when it would not go: it could
 			// still be writing to them.
-			if p.stop() {
+			if p.end() {
 				return finished()
 			}
 			return nil, nil, ctx.Err()
@@ -110,7 +112,7 @@ func run(ctx context.Context, cmd *exec.Cmd, lim limits) (stdout, stderr []byte,
 			// other way (the program was upgraded under us, the system
 			// killed it) says nothing about the conversion in progress.
 			if errors.Is(err, ErrStuck) {
-				p.stop()
+				p.end()
 				return nil, nil, err
 			}
 		}
@@ -140,10 +142,10 @@ func launches(ctx context.Context, path string, env []string, lim limits) error 
 	case <-p.done:
 		return verdict(path, p.err)
 	case <-limit.C:
-		p.stop()
+		p.end()
 		return stuckError(path, lim.probe)
 	case <-ctx.Done():
-		p.stop()
+		p.end()
 		return ctx.Err()
 	}
 }

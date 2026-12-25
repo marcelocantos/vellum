@@ -116,5 +116,13 @@ func (t *tree) release() {
 }
 
 // The job closes with this process, so there is nothing to pass on.
+func expect()       {}
+func unexpect()     {}
 func track(*tree)   {}
 func untrack(*tree) {}
+
+// StopAll is for the way out of the process. Each job closes with it,
+// which kills what the job holds, so there is nothing to do first.
+func StopAll() {}
+
+func leave([]os.Signal) func() { return func() {} }

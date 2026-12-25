@@ -50,6 +50,12 @@ try {
   process.stdout.write(JSON.stringify({ ready: true, token }) + "\n");
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  // Leave when asked. Puppeteer's own SIGTERM handler closes the browser
+  // and keeps node running, so vellum would have to wait and then kill.
+  process.once("SIGTERM", () => {
+    rl.close();
+    process.stdin.destroy();
+  });
   for await (const line of rl) {
     const trimmed = line.trim();
     if (!trimmed) continue;

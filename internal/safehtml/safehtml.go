@@ -350,20 +350,38 @@ func normalizeURL(raw string) string {
 	}, s)
 }
 
-func safeURL(raw string, allowed map[string]bool, dataImages bool) bool {
+// splitScheme cuts a URL at the colon that ends its scheme, if it has one.
+func splitScheme(raw string) (scheme, rest string, ok bool) {
 	s := normalizeURL(raw)
 	end := strings.IndexAny(s, ":/?#")
 	if end < 0 || s[end] != ':' {
+		return "", "", false
+	}
+	return strings.ToLower(s[:end]), s[end+1:], true
+}
+
+// Scheme is the scheme of raw as a browser reads it, in lower case, and ""
+// for a relative reference. It answers for addresses url.Parse rejects.
+func Scheme(raw string) string {
+	scheme, _, _ := splitScheme(raw)
+	return scheme
+}
+
+// LinkAllowed reports whether Document keeps a link to raw.
+func LinkAllowed(raw string) bool { return safeURL(raw, linkSchemes, false) }
+
+func safeURL(raw string, allowed map[string]bool, dataImages bool) bool {
+	scheme, rest, ok := splitScheme(raw)
+	if !ok {
 		return true // relative reference: no scheme
 	}
 	// Anything before the first colon makes the URL absolute or
 	// unreadable; either way only a listed scheme passes.
-	scheme := strings.ToLower(s[:end])
 	if allowed[scheme] {
 		return true
 	}
 	if dataImages && scheme == "data" {
-		mediaType := s[end+1:]
+		mediaType := rest
 		if i := strings.IndexAny(mediaType, ";,"); i >= 0 {
 			mediaType = mediaType[:i]
 		}

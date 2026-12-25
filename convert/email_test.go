@@ -375,6 +375,25 @@ func TestEmailReplacesWhatAMailCannotShowOrFollow(t *testing.T) {
 	}
 }
 
+// Every link the sanitiser strips is reported, including one url.Parse
+// cannot read, and a web address with a stray % is still a web address.
+func TestEmailReportsEveryLinkItDrops(t *testing.T) {
+	mail, notes := renderEmailT(t, `<a href="slack://channel?x=%zz#%zz">chat</a> `+
+		`<a href="javascript:alert(1)">run</a> <a href="https://example.com/100%">sale</a>`+"\n", "")
+	if !strings.Contains(mail.HTML, `href="https://example.com/100%`) {
+		t.Errorf("the web link is lost:\n%s", mail.HTML)
+	}
+	joined := strings.Join(notes, "\n")
+	for _, want := range []string{`"slack://channel?x=%zz#%zz" cannot be followed`, `"javascript:alert(1)" would run a script`} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("notes do not mention %s:\n%s", want, joined)
+		}
+	}
+	if len(notes) != 2 {
+		t.Errorf("%d notes, want 2:\n%s", len(notes), joined)
+	}
+}
+
 // The same bytes under two names, in one document or across a batch, are
 // one MIME part: a repeated Content-ID is not a valid message.
 func TestRunEmailAttachesIdenticalImagesOnce(t *testing.T) {

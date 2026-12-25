@@ -70,6 +70,9 @@ func launch(cmd *exec.Cmd, args launchArgs) *process {
 		}
 	}
 	start := startCmd
+	if args.tree {
+		expect() // before Start, so no signal finds the program unaccounted for
+	}
 	go func() {
 		defer close(p.done)
 		err := start(cmd)
@@ -77,11 +80,15 @@ func launch(cmd *exec.Cmd, args launchArgs) *process {
 			_ = f.Close()
 		}
 		if err != nil {
+			if args.tree {
+				unexpect()
+			}
 			p.err = err
 			return
 		}
 		if args.tree {
 			if err := t.adopt(cmd); err != nil {
+				unexpect()
 				_ = cmd.Process.Kill()
 				_ = cmd.Wait()
 				p.err = err
@@ -141,6 +148,20 @@ func (p *process) stop() bool {
 	}
 }
 
+// end is stop, except that a program still being launched is not waited
+// for: Start cannot be interrupted, so it is killed when the system lets
+// it go.
+func (p *process) end() bool {
+	select {
+	case <-p.started:
+	case <-p.done:
+	default:
+		p.kill()
+		return false
+	}
+	return p.stop()
+}
+
 // Process is a started program together with everything it starts.
 type Process struct{ p *process }
 
@@ -167,12 +188,7 @@ func Start(ctx context.Context, cmd *exec.Cmd, handedOver ...*os.File) (*Process
 			return nil, p.err
 		}
 	case <-ctx.Done():
-		select {
-		case <-p.started:
-			p.stop()
-		default:
-			p.kill() // Start is still out; it is killed when it returns
-		}
+		p.end()
 		return nil, context.Cause(ctx)
 	}
 	return &Process{p}, nil
@@ -211,7 +227,7 @@ func bounded(cmd *exec.Cmd, limit time.Duration, tree bool) ([]byte, error) {
 	case <-p.done:
 		return out.bytes(), p.err
 	case <-t.C:
-		p.stop()
+		p.end()
 		return out.bytes(), fmt.Errorf("%s gave no answer in %s and was stopped", name, limit)
 	}
 }

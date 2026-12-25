@@ -15,9 +15,11 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -29,12 +31,16 @@ const (
 	modeEnv  = "VELLUM_EXTTOOL_TEST_MODE"
 	addrEnv  = "VELLUM_EXTTOOL_TEST_ADDR"
 	spawnEnv = "VELLUM_EXTTOOL_TEST_SPAWN" // "holding" or "apart": the converter starts a child of its own
+	deafEnv  = "VELLUM_EXTTOOL_TEST_DEAF"  // set: the converter ignores SIGTERM
 )
 
 func report() {
 	role := os.Args[1]
 	if role == "--version" {
 		role = "probe"
+	}
+	if os.Getenv(deafEnv) != "" {
+		signal.Ignore(syscall.SIGTERM) // its children inherit this
 	}
 	conn, err := net.Dial("tcp", os.Getenv(addrEnv))
 	if err != nil {
@@ -66,6 +72,10 @@ func TestMain(m *testing.M) {
 		cmd.Env = append(os.Environ(), modeEnv+"=report")
 		_, _, _ = Run(context.Background(), cmd)
 		os.Exit(7)
+	case "owner":
+		own()
+	case "finished":
+		finishThenWait()
 	case "loader-failure":
 		dieAtLoad()
 	case "stuck": // held at launch: no argument gets an answer
@@ -523,7 +533,9 @@ func TestDetach_GivesUpOnAHeldLaunch(t *testing.T) {
 
 func TestRun_NamesAProgramHeldAtLaunch(t *testing.T) {
 	holdStarts(t)
-	lim := limits{quiet: 10 * time.Millisecond, probe: 100 * time.Millisecond, reap: 100 * time.Millisecond}
+	// A held program cannot be stopped, so it is not waited for: a long
+	// reap must not delay the answer.
+	lim := limits{quiet: 10 * time.Millisecond, probe: 100 * time.Millisecond, reap: time.Hour}
 	done := make(chan result, 1)
 	cmd := converter(t.Context(), t, "stuck")
 	go func() {
@@ -537,8 +549,10 @@ func TestRun_NamesAProgramHeldAtLaunch(t *testing.T) {
 
 // A program started with exec.Cmd's own Start, Run, Output or
 // CombinedOutput can hold its caller forever, and outlives it. Every
-// launch outside this package goes through it. (A library that launches
-// for itself, as go-keyring does, is out of this test's sight.)
+// launch outside this package goes through it. So does every command that
+// catches signals (SignalContext): one that did it alone would race the
+// relay, and could leave programs running. (A library that launches for
+// itself, as go-keyring does, is out of this test's sight.)
 func TestProgramsRunThroughExttool(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("..", "..")
@@ -560,6 +574,9 @@ func TestProgramsRunThroughExttool(t *testing.T) {
 		src, err := os.ReadFile(path)
 		if err != nil {
 			return err
+		}
+		if strings.Contains(string(src), `"os/signal"`) {
+			t.Errorf("%s: catches signals outside exttool; use exttool.SignalContext", path)
 		}
 		if !strings.Contains(string(src), `"os/exec"`) {
 			return nil

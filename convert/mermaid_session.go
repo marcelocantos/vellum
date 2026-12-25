@@ -249,6 +249,7 @@ func (s *mermaidSession) connect(ctx context.Context, node string, cmd *exec.Cmd
 	cmd.Stderr = stderr
 	proc, err := exttool.Start(startCtx, cmd, childOut)
 	if err != nil {
+		_ = stdin.Close()
 		_ = stdout.Close()
 		return cmp.Or(failed(), err)
 	}

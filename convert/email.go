@@ -193,9 +193,9 @@ func (e *emailRenderer) note(format string, args ...any) {
 var mailSchemes = map[string]bool{"http": true, "https": true, "mailto": true, "tel": true}
 
 // noteDroppedLinks reports the links in the unsanitised markup whose
-// address the allow-list removes (slack:, obsidian: …): the tree normalise
-// sees no longer says they were links. file: stays on that list, so
-// normalise reports it itself.
+// address the allow-list removes (slack:, javascript: …): the tree
+// normalise sees no longer says they were links. file: stays on that list,
+// so normalise reports it itself.
 func (e *emailRenderer) noteDroppedLinks(raw string) {
 	z := nethtml.NewTokenizer(strings.NewReader(raw))
 	for {
@@ -211,8 +211,13 @@ func (e *emailRenderer) noteDroppedLinks(raw string) {
 			continue
 		}
 		for _, a := range tok.Attr {
-			u, err := url.Parse(strings.TrimSpace(a.Val))
-			if a.Key == "href" && err == nil && u.Scheme != "" && u.Scheme != "file" && !mailSchemes[u.Scheme] {
+			if a.Key != "href" || safehtml.LinkAllowed(a.Val) {
+				continue
+			}
+			switch safehtml.Scheme(a.Val) {
+			case "javascript", "vbscript":
+				e.note("link %q would run a script, which no mail allows; its text is kept without the link", a.Val)
+			default:
 				e.noteDeadLink(a.Val)
 			}
 		}
@@ -322,10 +327,7 @@ func (e *emailRenderer) normalise(n *nethtml.Node) {
 
 // mailLink reports whether a recipient can follow href. A //host address
 // is not one: a mail has no scheme to lend it.
-func mailLink(href string) bool {
-	u, err := url.Parse(href)
-	return err == nil && mailSchemes[u.Scheme]
-}
+func mailLink(href string) bool { return mailSchemes[safehtml.Scheme(href)] }
 
 // svgLabel names an inline SVG by its own title or aria-label.
 func svgLabel(svg *nethtml.Node) string {
@@ -527,11 +529,7 @@ func addAttachments(to []Attachment, more ...Attachment) []Attachment {
 // hasScheme reports whether href names its own destination (https:,
 // mailto:, tel:, …) and not a place relative to the source file.
 func hasScheme(href string) bool {
-	if strings.HasPrefix(href, "//") {
-		return true
-	}
-	u, err := url.Parse(href)
-	return err == nil && u.Scheme != ""
+	return strings.HasPrefix(href, "//") || safehtml.Scheme(href) != ""
 }
 
 // textAlign returns the text-align value in a style attribute the

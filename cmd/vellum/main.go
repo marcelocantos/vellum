@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"runtime"
 	"strings"
 	"syscall"
@@ -17,6 +16,7 @@ import (
 	"github.com/marcelocantos/vellum/convert"
 	"github.com/marcelocantos/vellum/docs"
 	"github.com/marcelocantos/vellum/internal/dataless"
+	"github.com/marcelocantos/vellum/internal/exttool"
 	"github.com/marcelocantos/vellum/internal/hint"
 	vellummcp "github.com/marcelocantos/vellum/mcp"
 	"github.com/marcelocantos/vellum/viewer"
@@ -30,7 +30,11 @@ func main() {
 	if err := dataless.Enable(); err != nil {
 		fmt.Fprintf(os.Stderr, "vellum: warning: cloud-only files may not open: %v\n", err)
 	}
-	if err := run(); err != nil {
+	err := run()
+	// The Mermaid worker, and anything a command returned without waiting
+	// for, ends with the command.
+	exttool.StopAll()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
@@ -417,8 +421,9 @@ func runServeView(args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "vellum server listening on %s (view + MCP %s%s)\n", srv.Origin(), srv.Origin(), viewer.MCPPath)
 	// A stop signal ends the server cleanly, so the file that advertises
-	// the T3 Code plugin is removed with it.
-	ctx, stop := signal.NotifyContext(context.Background(), stopSignals...)
+	// the T3 Code plugin is removed with it. stop then ends the renders
+	// still running.
+	ctx, stop := exttool.SignalContext(context.Background(), stopSignals...)
 	defer stop()
 	err = srv.ListenAndServe(ctx)
 	if ctx.Err() != nil {

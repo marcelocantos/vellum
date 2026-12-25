@@ -28,3 +28,7 @@ var endings = map[string]ending{
 		check: func(*testing.T, error) {},
 	},
 }
+
+// The signal stand-ins are Unix only.
+func own()            {}
+func finishThenWait() {}
