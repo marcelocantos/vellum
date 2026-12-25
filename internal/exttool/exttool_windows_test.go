@@ -19,6 +19,9 @@ type ending struct {
 	check func(*testing.T, error)
 }
 
+// Windows has no dispositions to inherit.
+func deliverable(*testing.T) {}
+
 var endings = map[string]ending{
 	"killed": {
 		send:  (*os.Process).Kill,

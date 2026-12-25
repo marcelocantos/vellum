@@ -315,6 +315,7 @@ func TestRun_LeavesNoProbeBehind(t *testing.T) {
 // are in a group of their own, which no Ctrl-C or group kill reaches.
 func TestRun_ConvertersEndWithThisProcess(t *testing.T) {
 	t.Parallel()
+	deliverable(t)
 	for name, end := range endings {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

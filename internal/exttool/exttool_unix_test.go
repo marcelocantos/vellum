@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"syscall"
 	"testing"
 	"time"
@@ -41,6 +42,15 @@ func endedBy(sig syscall.Signal) ending {
 			}
 		},
 	}
+}
+
+// deliverable lets children receive the signals even when the test run
+// itself started with them ignored (a detached job, nohup): a signal the
+// parent catches is back to its default in a child.
+func deliverable(t *testing.T) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	t.Cleanup(func() { signal.Stop(ch) })
 }
 
 var endings = map[string]ending{
