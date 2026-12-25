@@ -47,14 +47,23 @@ func fakeWorker(t *testing.T, mode string) (*exec.Cmd, func() (gone func())) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = l.Close() })
+	up := make(chan net.Conn, 1)
+	// The cleanup also keeps an unclaimed connection reachable: collected,
+	// it would close and the worker would leave early.
+	t.Cleanup(func() {
+		_ = l.Close()
+		select {
+		case conn := <-up:
+			_ = conn.Close()
+		default:
+		}
+	})
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(self)
 	cmd.Env = append(os.Environ(), fakeWorkerEnv+"="+mode, fakeWorkerAddr+"="+l.Addr().String())
-	up := make(chan net.Conn, 1)
 	go func() {
 		conn, err := l.Accept()
 		if err != nil {
