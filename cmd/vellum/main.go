@@ -752,6 +752,9 @@ func printRunResult(res *convert.Result) error {
 	for _, a := range res.Assets {
 		fmt.Fprintln(os.Stderr, "Asset:", a)
 	}
+	for _, a := range res.Attachments {
+		fmt.Fprintf(os.Stderr, "Inline image: cid:%s %s (%s)\n", a.CID, a.Path, a.ContentType)
+	}
 	for _, e := range res.Errors {
 		fmt.Fprintf(os.Stderr, "Error: %s\n", e)
 	}
@@ -767,7 +770,7 @@ Options:
   --from <media>      Source medium (required)
   --to <media>        Sink medium (required)
   --format <fmt>      Source format override (markdown, html, rtf, docx, …)
-  --to-format <fmt>   Sink format override (markdown, html, pdf, rtf, pptx, …)
+  --to-format <fmt>   Sink format override (markdown, html, pdf, rtf, pptx, email, …)
   -o <path>           Output path (file / file_reference sinks)
   --backend <name>    PDF backend: weasyprint (default) or prince
   --template <t>      PowerPoint reference deck for pptx output. Takes a .pptx
@@ -790,6 +793,8 @@ Examples:
   vellum convert --from file --to file_reference report.md -o report.pdf
   vellum convert --from file_reference --to content
   vellum convert --from file --to confluence --space SD notes.md
+  vellum convert --from file --to file note.md --to-format email -o mail.html
+  vellum convert --from file --to content note.md --to-format email
 
 Shorthand (also available):
   vellum report.md                  → --from file --to file
@@ -799,6 +804,16 @@ Shorthand (also available):
 
 RTF file output uses pandoc and preserves structural formatting such as
 bold and italic. Pandoc ignores CSS.
+
+Email (--to-format email): a mail body, for a mail API's HTML field. The
+output is one <div> with every style inline: no <style> block, no
+classes, no page CSS. --to file writes it to -o (default
+<input>.email.html) and the plain-text alternative beside it as .txt;
+--to content prints the HTML alone. Local PNG, JPEG, GIF and WebP images
+become cid: references, each listed on stderr as "Inline image:" with
+the file to attach under that Content-ID. Math, Mermaid, SVG and data:
+images and relative links cannot go in a mail: each is replaced by
+readable text and reported, with a non-zero exit.
 
 PowerPoint (pptx): headings at the slide level become slides, headings
 above it section slides, a YAML title block the title slide; lists,

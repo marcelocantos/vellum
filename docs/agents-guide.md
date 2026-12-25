@@ -210,6 +210,7 @@ sugar). Formats are inferred aggressively when omitted:
 | `to.media=file` from markdown | `pdf` |
 | `to.media=file` with `path` ending `.rtf` | `rtf` (Rich Text Format) |
 | `to.media=file` with `path` ending `.pptx` | `pptx` (PowerPoint deck) |
+| `to.format=email` (never inferred) | mail body: HTML fragment + plain text, see [Email output](#email-output) |
 | `to.media=file` from rich-text / pdf | `markdown` |
 
 RTF file output uses `pandoc` on PATH. Select it with a `.rtf` output path
@@ -517,6 +518,65 @@ already work with files and `convert`.
   or the `files` sugar for Markdown→PDF.
 - `to.media=file` without `to.path` defaults the output next to the
   source (`.pdf` from markdown, `.md` from rich-text).
+
+## Email output
+
+`to.format: "email"` (CLI `--to-format email`) turns Markdown, or any
+source `convert` can import, into the body of a mail message. Use it when
+the result goes to a mail API that takes an HTML body, such as a Gmail
+connector's `htmlBody`.
+
+```json
+{ "from": { "media": "content", "content": "# Hi\n\nSee the **table**." },
+  "to":   { "media": "content", "format": "email" } }
+```
+
+```sh
+vellum convert --from file --to file note.md --to-format email -o mail.html
+vellum convert --from file --to content note.md --to-format email
+```
+
+The result has three parts:
+
+| Field | What it is | Where it goes in the message |
+|-------|------------|------------------------------|
+| `content` | An HTML fragment: one `<div>`, every style an inline `style` attribute. No `<style>` block, `<head>`, class, id, script or page/print CSS. | the `text/html` part |
+| `text` | The same document as plain text: underlined headings, link addresses in brackets, list and quote markers, aligned table columns, indented code. | the `text/plain` part |
+| `attachments` | The local images the HTML shows, each `{ "cid", "path", "content_type", "filename" }`. | inline attachments |
+
+With `to.media: "content"` the HTML and the text come back in the
+result. With `to.media: "file"` the HTML is written to `to.path` and the
+text beside it with a `.txt` extension (`mail.html` and `mail.txt`);
+without `to.path` they are `<input>.email.html` and `<input>.email.txt`.
+The CLI's content sink prints the HTML alone; use the file sink to get
+the text from the CLI. Other sinks (`clipboard`, `file_reference`,
+`confluence`) refuse the format.
+
+**Images.** A local PNG, JPEG, GIF or WebP image becomes
+`<img src="cid:…">` and one entry in `attachments`. Attach each file to
+the message with `Content-ID: <cid>` and `Content-Disposition: inline`,
+or the image is broken. If the mail API cannot attach inline images,
+host the image and reference it by `https://` URL: those are left for
+the mail client to fetch. A relative image path needs `from.media: "file"`
+(it is resolved beside the source file); with inline content use an
+absolute path.
+
+**What a mail cannot carry.** Each of these is replaced by something
+readable and reported in `errors`, with `isError` set (CLI: a non-zero
+exit); the body is still returned, so decide whether to send it.
+
+| In the Markdown | In the mail |
+|-----------------|-------------|
+| `$…$` / `$$…$$` math | the LaTeX source, as code |
+| a Mermaid block | its source, as a code block |
+| an SVG, `data:`, `file:`, missing or unreadable image | its alt text, as `[image: alt]` |
+| a relative link (`other.md`) | its text, without the link |
+
+Not reported: in-page links (`#section`) lose their anchor, task boxes
+become ☑ and ☐, footnote references become `[1]`, raw HTML is cut down
+to the viewer's allow-list, and code is not syntax-coloured. `style`,
+`backend` and `template` do not apply, and there is no table of
+contents.
 
 ## PowerPoint output
 

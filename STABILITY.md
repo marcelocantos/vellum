@@ -56,6 +56,10 @@ Package paths are under `github.com/marcelocantos/vellum/…`.
 - `Result.MediaDir`, `Result.Assets` — **needs review** (extracted import media; also on MCP `ConvertOutput`)
 - `const MediaFile, MediaContent, MediaClipboard, MediaFileReference, MediaConfluence` — **needs review** (`MediaConfluence` publishes a Markdown file; the API token is read from the OS keychain, not from `Request`)
 - `const FormatMarkdown, FormatHTML, FormatRTF, FormatPDF, FormatPPTX, FormatRich` — **needs review** (`FormatRTF` is inferred from `.rtf` for file input and output — 🎯T25. `FormatPPTX` added in v0.25.0 for file output — 🎯T47.)
+- `const FormatEmail` — **needs review** (🎯T131; the mail-body sink, `content` and `file` media only, never inferred. The file sink writes the HTML to the path and the plain text beside it as `.txt`; the default name is `<input>.email.html`)
+- `Result.Text`, `Result.Attachments` — **needs review** (🎯T131; set by `FormatEmail`: the plain-text alternative and the inline images; also on MCP `ConvertOutput` as `text` and `attachments`)
+- `func RenderEmail(src []byte, baseDir string) (mail *Email, notes []string, err error)` — **needs review** (🎯T131; `notes` lists what the mail could not carry as written; `Run` reports them as a `*SoftError`)
+- `type Email struct { HTML string; Text string; Attachments []Attachment }`, `type Attachment struct { CID string; Path string; ContentType string; Filename string }` — **needs review** (🎯T131; `HTML` is one `<div>` with inline styles only)
 - `func FormatForPath(path string) string` — **needs review** (added in v0.25.0; the format a file extension implies, or empty)
 - `Request.Template` — **needs review** (added in v0.25.0; pptx reference deck for this call)
 - `Request.ConfluenceSpace`, `ConfluencePage`, `ConfluenceParent`, `ConfluenceTitle` — **needs review** (destination overrides for `MediaConfluence`; empty fields use the file's front matter)
@@ -263,9 +267,13 @@ Removed: `convert_to_clipboard`, `convert_from_clipboard`, `import`.
     "content": "…",
     "errors": ["…"],
     "media_dir": "…",
-    "assets": ["…"]
+    "assets": ["…"],
+    "text": "…",
+    "attachments": [{ "cid": "…", "path": "…", "content_type": "…", "filename": "…" }]
   }
   ```
+
+  `text` / `attachments` are set by `to.format: "email"`: `content` is the HTML body, `text` its plain-text alternative, `attachments` the local images the body shows as `cid:` references. The text content then labels both parts. **needs review**
 
   `media_dir` / `assets` are set on rich-text and PDF import. **needs review**
 
@@ -396,7 +404,7 @@ absent extension still means PDF.
 `Options.CSS`, `HeadExtra`, and `ConvertOutput.Errors` (`"path: message"`
 strings) can each gain a typed field beside the current value. Media
 (`file`, `content`, `clipboard`, `file_reference`), formats (`markdown`,
-`html`, `rtf`, `pdf`, `pptx`, `rich`), and backends (`weasyprint`,
+`html`, `rtf`, `pdf`, `pptx`, `rich`, `email`), and backends (`weasyprint`,
 `prince`) can each gain a value. `Style` can gain fields. `--template`
 and `FormatPPTX` can gain behavior beside the v0.25.0 rules. The `-o`
 extension rule is the rule a lock would keep. The `FormatRTF` file sink

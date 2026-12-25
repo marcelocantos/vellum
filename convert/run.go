@@ -106,6 +106,11 @@ type Result struct {
 	// so Markdown file references resolve for agents.
 	MediaDir string
 	Assets   []string
+	// Text and Attachments are set by the email format: the plain-text
+	// alternative of the HTML in Content (or in the first path), and the
+	// local images that HTML shows as cid: references.
+	Text        string
+	Attachments []Attachment
 }
 
 // Run executes a media-orthogonal conversion.
@@ -189,6 +194,10 @@ func Run(ctx context.Context, req *Request) (*Result, error) {
 				out.MediaDir = item.MediaDir
 			}
 			out.Assets = append(out.Assets, item.Assets...)
+			if item.Text != "" {
+				out.Text = item.Text
+			}
+			out.Attachments = append(out.Attachments, item.Attachments...)
 		}
 		if err != nil {
 			var se *SoftError
@@ -291,6 +300,10 @@ func runOne(ctx context.Context, in inputItem, from, to Endpoint, opts *Options,
 		Assets:     ing.assets,
 	}
 
+	if toFmt == FormatEmail {
+		return runEmail(in, to, md, baseDir, res)
+	}
+
 	switch to.Media {
 	case MediaContent:
 		text, soft, err := materializeText(ctx, md, toFmt, opts)
@@ -365,6 +378,44 @@ func runOne(ctx context.Context, in inputItem, from, to Endpoint, opts *Options,
 	default:
 		return nil, fmt.Errorf("convert: unsupported to.media %q", to.Media)
 	}
+}
+
+// runEmail is the email format: the HTML body goes where to.media says
+// (inline, or a file with the plain-text part beside it), and the
+// plain-text part and inline images ride on the result.
+func runEmail(in inputItem, to Endpoint, md, baseDir string, res *Result) (*Result, error) {
+	var htmlPath, textPath string
+	if to.Media == MediaFile {
+		var err error
+		if htmlPath, err = resolveOutPath(in, to, FormatEmail); err != nil {
+			return nil, err
+		}
+		textPath = strings.TrimSuffix(htmlPath, filepath.Ext(htmlPath)) + ".txt"
+		if textPath == htmlPath {
+			return nil, fmt.Errorf("convert: format email writes the plain-text part to %s, so to.path must name the HTML file (for example .html)", textPath)
+		}
+	}
+	mail, notes, err := RenderEmail([]byte(md), baseDir)
+	if err != nil {
+		return nil, err
+	}
+	res.Text = mail.Text
+	res.Attachments = mail.Attachments
+	if to.Media == MediaContent {
+		res.Content = mail.HTML
+		return withSoft(res, notes, in)
+	}
+	if err := os.MkdirAll(filepath.Dir(htmlPath), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(htmlPath, []byte(mail.HTML), 0o644); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(textPath, []byte(mail.Text), 0o644); err != nil {
+		return nil, err
+	}
+	res.Paths = []string{htmlPath, textPath}
+	return withSoft(res, notes, in)
 }
 
 // withSoft attaches soft diagnostics to res.Errors (path-prefixed when
@@ -557,6 +608,9 @@ func resolveOutPath(in inputItem, to Endpoint, toFmt string) (string, error) {
 		ext = ".pdf"
 	case toFmt == FormatHTML:
 		ext = ".html"
+	case toFmt == FormatEmail:
+		// Not the page a plain .html beside the source would be.
+		ext = ".email.html"
 	}
 	return strings.TrimSuffix(in.path, filepath.Ext(in.path)) + ext, nil
 }
@@ -592,9 +646,15 @@ func inferToFormat(to Endpoint, fromFmt string) string {
 }
 
 // checkDisallowed rejects binary sink formats on the two media that can
-// only carry text.
+// only carry text, and the email format anywhere but content and file.
 func checkDisallowed(media Media, format string) error {
 	switch f := normalizeFormat(format); f {
+	case FormatEmail:
+		switch media {
+		case MediaContent, MediaFile:
+		default:
+			return fmt.Errorf("convert: format email needs to.media content or file, not %s (it returns an HTML body and a plain-text part for a mail API; for pasting into a mail window use to.media clipboard without a format)", media)
+		}
 	case FormatPDF, FormatPPTX:
 		switch media {
 		case MediaContent, MediaClipboard:

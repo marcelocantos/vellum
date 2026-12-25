@@ -24,7 +24,7 @@ type Endpoint struct {
 	Path    string   `json:"path,omitempty" jsonschema:"absolute path (file media; or write path for file_reference)"`
 	Paths   []string `json:"paths,omitempty" jsonschema:"multiple absolute paths (file media batch only)"`
 	Content string   `json:"content,omitempty" jsonschema:"raw text (content media only)"`
-	Format  string   `json:"format,omitempty" jsonschema:"optional document format override (markdown, html, rtf, pdf, pptx, docx, …)"`
+	Format  string   `json:"format,omitempty" jsonschema:"optional document format override (markdown, html, rtf, pdf, pptx, docx, …); to.format email returns a mail body"`
 }
 
 // FilePair is sugar for Markdown → PDF file batches (legacy convert shape).
@@ -61,6 +61,17 @@ type ConvertOutput struct {
 	Errors     []string `json:"errors,omitempty" jsonschema:"per-item errors for batch conversions"`
 	MediaDir   string   `json:"media_dir,omitempty" jsonschema:"directory holding extracted import media (images, PDF pages)"`
 	Assets     []string `json:"assets,omitempty" jsonschema:"absolute paths of extracted media files referenced by the Markdown"`
+	// Text and Attachments are set by to.format email.
+	Text        string       `json:"text,omitempty" jsonschema:"to.format email: the plain-text alternative of the HTML body (the text/plain part)"`
+	Attachments []Attachment `json:"attachments,omitempty" jsonschema:"to.format email: local images the HTML body shows as cid: references; attach each inline with its Content-ID"`
+}
+
+// Attachment is one inline image of an email body.
+type Attachment struct {
+	CID         string `json:"cid" jsonschema:"Content-ID, without angle brackets; the HTML refers to it as cid:<cid>"`
+	Path        string `json:"path" jsonschema:"absolute path of the image file"`
+	ContentType string `json:"content_type" jsonschema:"MIME type of the image"`
+	Filename    string `json:"filename" jsonschema:"file name to give the attachment"`
 }
 
 // serverInstructions is the server-level description clients show
@@ -125,6 +136,8 @@ Examples:
   { "files": [{ "input": "/abs/a.md" }, { "input": "/abs/b.md", "output": "/abs/b.pdf" }] }
 
 Formats are inferred aggressively (file extension, clipboard UTI, markdown default for content, pdf for md→file, markdown for rich→file). Optional from.format / to.format override.
+
+Email: to.format email turns Markdown (or any importable source) into a mail body. content is an HTML fragment (one <div>, every style an inline style attribute, no <style> block, class or page CSS) for the text/html part, text is the plain-text alternative for the text/plain part. With to.media content both are returned inline; with to.media file the HTML is written to to.path and the text beside it with a .txt extension. Local PNG, JPEG, GIF and WebP images become cid: references listed in attachments (cid, path, content_type, filename): attach each inline with that Content-ID, or the image is broken. Relative image paths need from.media file. http(s) images are left for the mail client to fetch. What a mail cannot carry is degraded and reported in errors with isError set, the body still returned: math and Mermaid stay as source, SVG and data: images become their alt text, relative links lose their address. Code is not syntax-coloured, and style, backend and template do not apply.
 
 RTF file output uses pandoc and preserves structural formatting such as bold and italic. Select it with a .rtf output path or to.format rtf.
 
@@ -221,7 +234,7 @@ func fromResult(r *convert.Result) ConvertOutput {
 	if r == nil {
 		return ConvertOutput{}
 	}
-	return ConvertOutput{
+	out := ConvertOutput{
 		FromMedia:  string(r.FromMedia),
 		ToMedia:    string(r.ToMedia),
 		FromFormat: r.FromFormat,
@@ -231,12 +244,28 @@ func fromResult(r *convert.Result) ConvertOutput {
 		Errors:     r.Errors,
 		MediaDir:   r.MediaDir,
 		Assets:     r.Assets,
+		Text:       r.Text,
 	}
+	for _, a := range r.Attachments {
+		out.Attachments = append(out.Attachments, Attachment{
+			CID: a.CID, Path: a.Path, ContentType: a.ContentType, Filename: a.Filename,
+		})
+	}
+	return out
 }
 
 func formatMessage(out ConvertOutput) string {
 	var b strings.Builder
-	if out.Content != "" {
+	if out.ToFormat == convert.FormatEmail {
+		// Two bodies in one message: say which is which, for a client
+		// that shows the text content and not the structured output.
+		if out.Content != "" {
+			b.WriteString("HTML part (content):\n" + strings.TrimRight(out.Content, "\n") + "\n\n")
+		}
+		if out.Text != "" && out.Content != "" {
+			b.WriteString("Plain-text part (text):\n" + strings.TrimRight(out.Text, "\n") + "\n\n")
+		}
+	} else if out.Content != "" {
 		b.WriteString(out.Content)
 		if !strings.HasSuffix(out.Content, "\n") {
 			b.WriteByte('\n')
@@ -252,6 +281,12 @@ func formatMessage(out ConvertOutput) string {
 			fmt.Fprintf(&b, "Copied to clipboard (%s → %s).\n", out.FromMedia, out.ToMedia)
 		} else if out.ToMedia == string(convert.MediaFileReference) {
 			fmt.Fprintf(&b, "Placed file reference on clipboard.\n")
+		}
+	}
+	if len(out.Attachments) > 0 {
+		b.WriteString("Inline images (attach each with its Content-ID):\n")
+		for _, a := range out.Attachments {
+			fmt.Fprintf(&b, "  cid:%s  %s  (%s)\n", a.CID, a.Path, a.ContentType)
 		}
 	}
 	if out.MediaDir != "" {

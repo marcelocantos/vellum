@@ -276,3 +276,46 @@ func TestRun_BareMarkdownFailsFastWithoutBackend(t *testing.T) {
 		t.Error("doc.pdf was written despite the missing renderer")
 	}
 }
+
+// TestRun_ConvertEmail: the file sink writes the HTML body and the
+// plain-text part beside it; the content sink prints the HTML alone.
+func TestRun_ConvertEmail(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+	in := filepath.Join(dir, "note.md")
+	if err := os.WriteFile(in, []byte("# Hi\n\nA **bold** [link](https://example.com).\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "mail.html")
+
+	var err error
+	var stdout string
+	withArgs(t, []string{"vellum", "convert", "--from", "file", "--to", "file", in, "--to-format", "email", "-o", out}, func() {
+		stdout = captureStdout(t, func() { err = run() })
+	})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	textPath := filepath.Join(dir, "mail.txt")
+	if stdout != out+"\n"+textPath+"\n" {
+		t.Errorf("stdout = %q", stdout)
+	}
+	html, _ := os.ReadFile(out)
+	text, _ := os.ReadFile(textPath)
+	if !strings.HasPrefix(string(html), `<div style="`) || strings.Contains(string(html), "<style") {
+		t.Errorf("mail.html = %q", html)
+	}
+	if string(text) != "Hi\n==\n\nA bold link (https://example.com).\n" {
+		t.Errorf("mail.txt = %q", text)
+	}
+
+	withArgs(t, []string{"vellum", "convert", "--from", "file", "--to", "content", in, "--to-format", "email"}, func() {
+		stdout = captureStdout(t, func() { err = run() })
+	})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if stdout != string(html) {
+		t.Errorf("content sink printed %q, want the HTML body alone", stdout)
+	}
+}

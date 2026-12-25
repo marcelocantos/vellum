@@ -144,6 +144,7 @@ vellum report.md                       # writes report.pdf
 vellum deck.md -o deck.pptx            # writes a PowerPoint deck
 vellum report.md -o report.rtf         # writes a Rich Text Format file
 vellum convert --from file --to file deck.md --to-format pptx --template brand.pptx
+vellum convert --from file --to file note.md --to-format email -o mail.html   # mail body + mail.txt
 vellum convert --from file --to clipboard report.md
 echo '# Hi' | vellum convert --from content --to clipboard
 vellum convert --from clipboard --to content
@@ -485,6 +486,21 @@ Legacy batch sugar still works for Markdown → PDF:
 
 Rich-text import and RTF and PowerPoint file output require `pandoc` on `PATH`.
 `clipboard` and `file_reference` work on macOS and Windows (CF_HTML/RTF/text and CF_HDROP file lists); other platforms return a clear error.
+
+## Email output
+
+`--to-format email` (MCP `to.format: "email"`) turns Markdown into a mail
+body for a mail API: an HTML fragment with every style inline (no
+`<style>` block, which mail clients drop), a plain-text alternative, and
+local images as inline (`cid:`) attachments.
+
+```sh
+vellum convert --from file --to file note.md --to-format email -o mail.html   # writes mail.html and mail.txt
+```
+
+Math, Mermaid, SVG images and relative links cannot go in a mail; each
+is replaced by readable text and reported. The
+[agent guide](docs/agents-guide.md#email-output) has the full contract.
 
 ## PowerPoint output
 

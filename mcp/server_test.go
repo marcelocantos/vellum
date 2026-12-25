@@ -5,6 +5,8 @@ package mcp
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
@@ -180,6 +182,7 @@ func schemaVocabulary() map[string]bool {
 	for _, typ := range []reflect.Type{
 		reflect.TypeOf(ConvertInput{}),
 		reflect.TypeOf(ConvertOutput{}),
+		reflect.TypeOf(Attachment{}),
 		reflect.TypeOf(Endpoint{}),
 		reflect.TypeOf(FilePair{}),
 		reflect.TypeOf(convert.Style{}),
@@ -201,4 +204,57 @@ func sortedKeys(set map[string]bool) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// TestConvertEmailReturnsBothPartsAndAttachments: one call gives the HTML
+// body, the plain-text alternative and the inline images, in the
+// structured output and, labelled, in the text a client shows.
+func TestConvertEmailReturnsBothPartsAndAttachments(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "note.md")
+	if err := os.WriteFile(src, []byte("# Hi\n\nSee **this**.\n\n![pic](pic.png)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pic.png"), []byte("\x89PNG\r\n\x1a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	handler := makeConvertHandler(nil, "", "")
+	res, out, err := handler(context.Background(), nil, ConvertInput{
+		From: &Endpoint{Media: "file", Path: src},
+		To:   &Endpoint{Media: "content", Format: "email"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("err = %v, result = %+v", err, res)
+	}
+	if out.ToFormat != "email" || !strings.HasPrefix(out.Content, `<div style="`) ||
+		strings.Contains(out.Content, "<style") || !strings.Contains(out.Content, "<strong>this</strong>") {
+		t.Errorf("content = %q", out.Content)
+	}
+	if out.Text != "Hi\n==\n\nSee this.\n\n[image: pic]\n" {
+		t.Errorf("text = %q", out.Text)
+	}
+	if len(out.Attachments) != 1 {
+		t.Fatalf("attachments = %+v", out.Attachments)
+	}
+	att := out.Attachments[0]
+	if att.Path != filepath.Join(dir, "pic.png") || att.ContentType != "image/png" || att.Filename != "pic.png" ||
+		!strings.Contains(out.Content, `src="cid:`+att.CID+`"`) {
+		t.Errorf("attachment %+v not the image the body shows:\n%s", att, out.Content)
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	html := strings.Index(text, "HTML part (content):\n<div ")
+	plain := strings.Index(text, "Plain-text part (text):\nHi\n==")
+	images := strings.Index(text, "Inline images (attach each with its Content-ID):\n  cid:"+att.CID)
+	if html != 0 || plain < html || images < plain {
+		t.Errorf("text content does not label the parts in order:\n%s", text)
+	}
+
+	// A mail that lost something says so and still returns the body.
+	res, out, err = handler(context.Background(), nil, ConvertInput{
+		From: &Endpoint{Media: "content", Content: "![x](gone.png)"},
+		To:   &Endpoint{Media: "content", Format: "email"},
+	})
+	if err != nil || !res.IsError || !strings.Contains(out.Content, "[image: x]") || len(out.Errors) != 1 {
+		t.Errorf("degraded mail: err = %v, isError = %v, out = %+v", err, res.IsError, out)
+	}
 }
