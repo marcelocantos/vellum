@@ -4,12 +4,13 @@
 package convert
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+
+	"github.com/marcelocantos/vellum/internal/exttool"
 )
 
 // Backend is a Markdown→PDF renderer that accepts assembled HTML and writes
@@ -82,10 +83,8 @@ func runEngine(ctx context.Context, bin, htmlContent, outputPath string, clean f
 		return err
 	}
 	cmd := exec.CommandContext(ctx, bin, argv(tmpFile.Name())...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if msg := clean(stderr.String()); msg != "" {
+	if _, stderr, err := exttool.Run(ctx, cmd); err != nil {
+		if msg := clean(string(stderr)); msg != "" {
 			return fmt.Errorf("%w: %s", err, msg)
 		}
 		return err

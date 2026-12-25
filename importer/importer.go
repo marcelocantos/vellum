@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/marcelocantos/vellum/internal/exttool"
 	"github.com/marcelocantos/vellum/internal/hint"
 )
 
@@ -183,17 +184,15 @@ func runPandoc(ctx context.Context, args []string, stdin []byte) (string, error)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
-	var out, stderr bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+	out, stderr, err := exttool.Run(ctx, cmd)
+	if err != nil {
+		msg := strings.TrimSpace(string(stderr))
 		if msg != "" {
 			return "", fmt.Errorf("pandoc: %w: %s", err, msg)
 		}
 		return "", fmt.Errorf("pandoc: %w", err)
 	}
-	return out.String(), nil
+	return string(out), nil
 }
 
 func formatFromExt(path string) string {

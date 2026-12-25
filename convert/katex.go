@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/marcelocantos/vellum/internal/exttool"
 	"github.com/marcelocantos/vellum/internal/mdmath"
 )
 
@@ -143,16 +144,13 @@ func batchKaTeX(ctx context.Context, exprs []mathExpr) ([]string, error) {
 
 	cmd := exec.CommandContext(ctx, "node", "-e", katexRenderScript)
 	cmd.Stdin = bytes.NewReader(inputJSON)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("katex render: %w: %s", err, stderr.String())
+	stdout, stderr, err := exttool.Run(ctx, cmd)
+	if err != nil {
+		return nil, fmt.Errorf("katex render: %w: %s", err, stderr)
 	}
 
 	var rendered []string
-	if err := json.Unmarshal(stdout.Bytes(), &rendered); err != nil {
+	if err := json.Unmarshal(stdout, &rendered); err != nil {
 		return nil, fmt.Errorf("parsing katex output: %w", err)
 	}
 

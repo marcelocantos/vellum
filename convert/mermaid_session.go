@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // mermaidSession is one confined Chromium for the process. mmdc's cost
@@ -34,6 +35,11 @@ type mermaidSession struct {
 }
 
 var sharedMermaid mermaidSession
+
+// mermaidStartLimit is how long the worker and its Chromium have to come
+// up. Puppeteer's own launch limit is 30s; this one also covers a program
+// the system holds at launch, which would otherwise wait forever.
+const mermaidStartLimit = 2 * time.Minute
 
 type mermaidReq struct {
 	ID     int    `json:"id"`
@@ -180,9 +186,17 @@ func (s *mermaidSession) start(ctx context.Context, mmdc string) error {
 	s.dec = json.NewDecoder(bufio.NewReaderSize(stdout, 64*1024))
 	s.stderr = stderr
 	stop := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
+	late := time.AfterFunc(mermaidStartLimit, func() {
+		_ = cmd.Process.Kill()
+		_ = stdout.Close() // a process that will not die still ends the wait
+	})
 	var ready mermaidResp
 	err = s.dec.Decode(&ready)
 	stop()
+	if !late.Stop() {
+		s.killLocked()
+		return fmt.Errorf("mmdc: %s or its Chromium did not start within %s", node, mermaidStartLimit)
+	}
 	if ctx.Err() != nil {
 		s.killLocked()
 		return ctx.Err()

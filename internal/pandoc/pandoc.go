@@ -15,12 +15,12 @@
 package pandoc
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os/exec"
 	"strings"
 
+	"github.com/marcelocantos/vellum/internal/exttool"
 	"github.com/marcelocantos/vellum/internal/hint"
 )
 
@@ -94,15 +94,14 @@ func ToFile(ctx context.Context, src, from, to, outPath string, extra ...string)
 	args := append([]string{"-f", from, "-t", to, "-o", outPath}, extra...)
 	cmd := exec.CommandContext(ctx, Binary, args...)
 	cmd.Stdin = strings.NewReader(src)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+	_, stderr, err := exttool.Run(ctx, cmd)
+	if err != nil {
+		if msg := strings.TrimSpace(string(stderr)); msg != "" {
 			return nil, fmt.Errorf("%s -t %s: %w: %s", Binary, to, err, msg)
 		}
 		return nil, fmt.Errorf("%s -t %s: %w", Binary, to, err)
 	}
-	return warningLines(stderr.String()), nil
+	return warningLines(string(stderr)), nil
 }
 
 func warningLines(stderr string) []string {
@@ -121,17 +120,15 @@ func run(ctx context.Context, stdin string, args ...string) ([]byte, []string, e
 	}
 	cmd := exec.CommandContext(ctx, Binary, args...)
 	cmd.Stdin = strings.NewReader(stdin)
-	var out, stderr bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+	out, stderr, err := exttool.Run(ctx, cmd)
+	if err != nil {
+		if msg := strings.TrimSpace(string(stderr)); msg != "" {
 			return nil, nil, fmt.Errorf("%s %s: %w: %s", Binary, strings.Join(args, " "), err, msg)
 		}
 		return nil, nil, fmt.Errorf("%s %s: %w", Binary, strings.Join(args, " "), err)
 	}
-	if out.Len() == 0 {
+	if len(out) == 0 {
 		return nil, nil, fmt.Errorf("%s %s produced no output", Binary, strings.Join(args, " "))
 	}
-	return out.Bytes(), warningLines(stderr.String()), nil
+	return out, warningLines(string(stderr)), nil
 }

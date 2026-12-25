@@ -4,7 +4,6 @@
 package importer
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/marcelocantos/vellum/internal/exttool"
 	"github.com/marcelocantos/vellum/internal/hint"
 )
 
@@ -71,10 +71,8 @@ func ImportPDF(ctx context.Context, pdfPath, mediaDir string) (Result, error) {
 	// pdftoppm -png -r 120 absPDF absMedia/page  → page-1.png, …
 	prefix := filepath.Join(absMedia, "page")
 	cmd := exec.CommandContext(ctx, PDFToPPMDep.Name, "-png", "-r", "120", absPDF, prefix)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+	if _, stderr, err := exttool.Run(ctx, cmd); err != nil {
+		msg := strings.TrimSpace(string(stderr))
 		if msg != "" {
 			return Result{}, fmt.Errorf("pdftoppm: %w: %s", err, msg)
 		}
@@ -82,11 +80,9 @@ func ImportPDF(ctx context.Context, pdfPath, mediaDir string) (Result, error) {
 	}
 
 	textCmd := exec.CommandContext(ctx, PDFToTextDep.Name, "-layout", absPDF, "-")
-	var textOut, textErr bytes.Buffer
-	textCmd.Stdout = &textOut
-	textCmd.Stderr = &textErr
-	if err := textCmd.Run(); err != nil {
-		msg := strings.TrimSpace(textErr.String())
+	textOut, textErr, err := exttool.Run(ctx, textCmd)
+	if err != nil {
+		msg := strings.TrimSpace(string(textErr))
 		if msg != "" {
 			return Result{}, fmt.Errorf("pdftotext: %w: %s", err, msg)
 		}
@@ -115,7 +111,7 @@ func ImportPDF(ctx context.Context, pdfPath, mediaDir string) (Result, error) {
 			fmt.Fprintf(&b, "### Page %d\n\n![page %d](%s)\n\n", i+1, i+1, ap)
 		}
 	}
-	text := strings.TrimSpace(textOut.String())
+	text := strings.TrimSpace(string(textOut))
 	if text != "" {
 		b.WriteString("## Extracted text\n\n")
 		b.WriteString("```\n")

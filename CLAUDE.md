@@ -42,6 +42,7 @@ Markdown → pptx path: Mermaid preprocessor (PNG, inlined as images) → pandoc
 | `config/` | User configuration loaded from `config.yaml` in the per-user config directory |
 | `mcp/` | MCP server (single `convert` tool; streamable HTTP + stdio) |
 | `embed/` | Embedded assets (CSS, HTML template, KaTeX stylesheet + fonts under `katex/`, refreshed by `scripts/vendor-katex.sh`) |
+| `internal/exttool/` | `Run` for every external converter: one that has not finished after 20s is asked its version in a second launch, and if that hangs too (macOS holds a downloaded program at launch behind an "open it?" dialog) the conversion fails naming the program instead of waiting forever. A test forbids bare `cmd.Run()` in the converter packages. `cmd/` is the gate's launch check. |
 | `internal/testdeps/` | Test gate for external converters (`VELLUM_REQUIRE_DEPS`) |
 | `viewer/` | Localhost daemon (HTML view + chrome + `/mcp`); cached PDF open; macOS default .md handler (`install-viewer`); Windows logon Scheduled Task (`install-service`). `viewer/theme.css` holds the colour tokens for both themes, shared by the document chrome (`chrome.css`, `chrome.js`, markup in `chrome.go`) and the homepage (`home.css`, `home.go`); `make test-chrome` (`scripts/viewer-chrome-journey.cjs`) drives the chrome in Chrome and Firefox and `make test-table-layout` checks the reading column and tables. `cv gate` runs both. `viewer/t3.go` is the T3 Code plugin: a second loopback listener (`Server.T3Addr`) that T3's gateway reaches, with only the routes an embedded page needs and no request that grants a folder; `make test-t3` (`scripts/viewer-t3-journey.cjs`) drives it in a sandboxed frame through a gateway that applies T3's rules. `viewer/remote.go` is the remote reader (`viewer.remote` in config): a third loopback listener, published by the user's `tailscale serve`, that serves the embedded page format read-only from a fixed folder list (no grants, nothing dot-named below a folder, only its published Host), and gives the T3 link pattern an `href` so a phone's tap opens it. `viewer/edit.go` is the source editor's read/write endpoint and bundle server. `viewer/roots.go` confines every path-taking route to the served folders (`Server.Roots` plus folders the user opened a document in), opening through `os.Root`. |
 | `editor/` | npm project for the viewer's CodeMirror 6 editor. `npm ci && npm run build` writes the embedded bundle to `viewer/editor/` (commit it with the change); `make test-editor` runs the Playwright journey (`editor/journey.cjs`) against a fresh build. `cv gate` runs it. |
@@ -69,6 +70,9 @@ census uses `go test -json` events for the entire suite. It permits attributed
 pasteboard skips and the `signed` subtest of
 `TestConsecutiveDevBuildsShareDesignatedRequirement` when the configured
 Developer ID is unavailable. The ad-hoc and launcher fallback tests still run.
+No external program may hold the gate: `deps-present` launches every
+converter first (30s limit, fails naming the stuck one), and
+`scripts/with-limit.sh` stops and names any gate command after 15 minutes.
 The gate runs locally on Colossus (macOS); there is no
 GitHub Actions. `cv gate` is the only oracle, so there is no remote
 build to reproduce: a red gate is the failure, one command away.

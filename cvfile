@@ -17,12 +17,13 @@ binary = vellum
 pkg = ./cmd/vellum
 
 # Every external converter the suite exercises. Missing any of them
-# makes VELLUM_REQUIRE_DEPS=1 fail rather than skip.
-converters = pandoc weasyprint pdftoppm pdftotext pdffonts
+# makes VELLUM_REQUIRE_DEPS=1 fail rather than skip. Prince is optional
+# (the trailing ?), but the suite uses it when it is installed.
+converters = pandoc weasyprint pdftoppm pdftotext pdffonts pdfimages node mmdc 'prince?'
 
-# Runner prefix, so tasks stay agnostic about where they execute.
-# Empty means "on this host", which is the only case today.
-runner ?=
+# Every gate command runs through this: 15 minutes, then it is stopped and
+# named. The whole gate usually takes 4 to 7.
+runner ?= ./scripts/with-limit.sh 15m
 
 # Go commands run through this so macOS cgo and the viewer applet build
 # use Apple's clang (CC=/usr/bin/clang) unless CC is already set; see
@@ -47,8 +48,12 @@ $binary: $gosrc go.mod go.sum
 !vet:
     $runner $withcc $go vet ./...
 
+# Launches every converter once, with a limit, before any suite starts.
+# macOS holds a downloaded program at launch until someone answers its
+# "are you sure you want to open it?" dialog; the suites then sat for ten
+# minutes and died in a goroutine dump. Being on PATH proves nothing.
 !deps-present:
-    $runner sh -c 'for t in $converters; do command -v $$t >/dev/null || { echo "missing converter: $$t"; exit 1; }; done'
+    $runner $go run ./internal/exttool/cmd $converters
 
 # -race because the Mermaid renderer runs diagrams concurrently; a data
 # race there would corrupt documents rather than crash loudly.
@@ -64,7 +69,7 @@ $binary: $gosrc go.mod go.sum
 
 # Require a recognized reason attribute for every skip. The census
 # matches attributes to skip events by package and test in go test -json.
-!skip-census:
+!skip-census: deps-present
     $runner $withcc sh -c 'out=$$(VELLUM_REQUIRE_DEPS=1 $go test ./... -count=1 -race -skip TestOpenA_DeliversDocument -json) || { printf "%s\n" "$$out" >&2; exit 1; }; \
         printf "%s\n" "$$out" | $go run ./internal/skipcensus/cmd'
 
@@ -72,7 +77,7 @@ $binary: $gosrc go.mod go.sum
 # empty (🎯T69): a skip that is not listed fails the run, and a listed
 # skip that stops skipping fails it too. Wakes the VM if
 # Parallels has it stopped or suspended; fails if it cannot reach it.
-!windows:
+!windows: deps-present
     $runner ./scripts/windows-gate.sh
 
 !cli-contract: $binary
@@ -86,7 +91,7 @@ $binary: $gosrc go.mod go.sum
 # swallowed (|| true, an ignore prefix, or an exit status that is not
 # the line's status).
 
-!journeys:
+!journeys: deps-present
     JOURNEY_BUILD_DIR=$$(mktemp -d)
     export JOURNEY_BUILD_DIR
     trap 'rm -rf "$$JOURNEY_BUILD_DIR"' EXIT
@@ -140,16 +145,19 @@ fi\'
 #                       manifest (bucket/vellum.json) + brew upgrade +
 #                       make verify-release (e2e on the installed release)
 #
+# These run without $runner: stopping a release part-way is worse than
+# waiting for it.
+#
 # Tap update: tapper push (see tapper.yaml). GitHub upload uses gh auth.
 
 !release-dist:
-    $runner ./scripts/release-package.sh
+    ./scripts/release-package.sh
 
 !release-tap:
-    $runner ./scripts/release-tap.sh
+    ./scripts/release-tap.sh
 
 !release: gate release-dist
-    $runner ./scripts/release-publish.sh
+    ./scripts/release-publish.sh
 
 !clean:
     rm -f $binary
